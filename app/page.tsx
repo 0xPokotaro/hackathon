@@ -1,4 +1,4 @@
-import { WalletDashboard } from "./_components/wallet-generator/wallet-dashboard";
+import { Dashboard } from "./_components/dashboard/dashboard";
 
 const layers = [
   {
@@ -49,7 +49,7 @@ export default function Home() {
 
       <main className="mx-auto grid max-w-7xl gap-6 px-6 py-8 lg:grid-cols-[1fr_320px]">
         <div className="min-w-0">
-          <WalletDashboard />
+          <Dashboard />
         </div>
 
         <aside className="space-y-6">

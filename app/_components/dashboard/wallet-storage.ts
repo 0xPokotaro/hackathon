@@ -1,4 +1,4 @@
-import type { GeneratedWallet } from "./actions";
+import type { StoredWallet, WalletRole } from "./types";
 
 /**
  * 生成したウォレットを localStorage に保存する小さなストア。
@@ -6,34 +6,49 @@ import type { GeneratedWallet } from "./actions";
  * Testnet 専用のため seed も平文で保存している。
  */
 const STORAGE_KEY = "xrpl-testnet-wallets";
-const EMPTY: GeneratedWallet[] = [];
+const EMPTY: StoredWallet[] = [];
+const ROLES: WalletRole[] = ["issuer", "donor", "beneficiary"];
 
-let cache: GeneratedWallet[] | null = null;
+let cache: StoredWallet[] | null = null;
 const listeners = new Set<() => void>();
 
-function isGeneratedWallet(value: unknown): value is GeneratedWallet {
-  if (typeof value !== "object" || value === null) return false;
+/** 保存形式の検証。役割が無い古いデータは寄付者として読む。 */
+function toStoredWallet(value: unknown): StoredWallet | null {
+  if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
-  return (
-    typeof v.address === "string" &&
-    typeof v.seed === "string" &&
-    typeof v.balance === "number" &&
-    typeof v.createdAt === "string"
-  );
+  if (
+    typeof v.address !== "string" ||
+    typeof v.seed !== "string" ||
+    typeof v.createdAt !== "string"
+  ) {
+    return null;
+  }
+  const role = ROLES.includes(v.role as WalletRole)
+    ? (v.role as WalletRole)
+    : "donor";
+  return {
+    address: v.address,
+    seed: v.seed,
+    role,
+    createdAt: v.createdAt,
+  };
 }
 
-function read(): GeneratedWallet[] {
+function read(): StoredWallet[] {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return EMPTY;
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter(isGeneratedWallet) : EMPTY;
+    if (!Array.isArray(parsed)) return EMPTY;
+    return parsed
+      .map(toStoredWallet)
+      .filter((w): w is StoredWallet => w !== null);
   } catch {
     return EMPTY;
   }
 }
 
-function write(next: GeneratedWallet[]) {
+function write(next: StoredWallet[]) {
   cache = next;
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   for (const listener of listeners) listener();
@@ -55,19 +70,23 @@ export function subscribe(listener: () => void) {
   };
 }
 
-export function getSnapshot(): GeneratedWallet[] {
+export function getSnapshot(): StoredWallet[] {
   if (cache === null) cache = read();
   return cache;
 }
 
-export function getServerSnapshot(): GeneratedWallet[] {
+export function getServerSnapshot(): StoredWallet[] {
   return EMPTY;
 }
 
-export function addWallet(wallet: GeneratedWallet) {
+export function addWallet(wallet: StoredWallet) {
   const current = getSnapshot();
   if (current.some((w) => w.address === wallet.address)) return;
   write([wallet, ...current]);
+}
+
+export function updateWalletRole(address: string, role: WalletRole) {
+  write(getSnapshot().map((w) => (w.address === address ? { ...w, role } : w)));
 }
 
 export function removeWallet(address: string) {
