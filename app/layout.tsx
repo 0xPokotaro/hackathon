@@ -10,7 +10,13 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="ja">
-      <body className="bg-white text-zinc-900 antialiased">{children}</body>
+      {/* ブラウザ拡張(ColorZilla 等)が body に属性を足して hydration 警告が出るのを抑える */}
+      <body
+        className="bg-white text-zinc-900 antialiased"
+        suppressHydrationWarning
+      >
+        {children}
+      </body>
     </html>
   );
 }

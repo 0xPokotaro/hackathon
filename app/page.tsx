@@ -1,3 +1,5 @@
+import { WalletDashboard } from "./_components/wallet-generator/wallet-dashboard";
+
 const layers = [
   {
     title: "受給資格の検証",
@@ -23,53 +25,81 @@ const links = [
     label: "Testnet フォーセット",
     href: "https://xrpl.org/resources/dev-tools/xrp-faucets",
   },
+  { label: "Testnet エクスプローラ", href: "https://testnet.xrpl.org" },
   { label: "ハッカソン(Luma)", href: "https://luma.com/l55q8bdw" },
 ];
 
 export default function Home() {
   return (
-    <main className="mx-auto max-w-2xl px-6 py-16">
-      <p className="text-sm text-zinc-500">
-        XRPL Hackathon at Blockchain Kaigi 2026
-      </p>
-      <h1 className="mt-2 text-3xl font-bold">災害救援金 on XRPL</h1>
-      <p className="mt-4 leading-7 text-zinc-700">
-        災害救援金を、XRP Ledger
-        上でルールどおりに配られ、期限があり、追跡できる支援に変える
-        PoC。決済には RLUSD を使い、XRPL Testnet で動かす。
-      </p>
-
-      <h2 className="mt-12 text-xl font-semibold">4つのレイヤー</h2>
-      <ol className="mt-4 space-y-4">
-        {layers.map((layer, i) => (
-          <li key={layer.title} className="rounded border border-zinc-200 p-4">
-            <p className="font-medium">
-              {i + 1}. {layer.title}
+    <div className="min-h-screen bg-zinc-50">
+      <header className="border-b border-zinc-200 bg-white">
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
+          <div>
+            <p className="text-xs text-zinc-500">
+              XRPL Hackathon at Blockchain Kaigi 2026
             </p>
-            <p className="mt-1 text-sm leading-6 text-zinc-600">{layer.body}</p>
-          </li>
-        ))}
-      </ol>
+            <h1 className="text-lg font-bold">災害救援金 on XRPL</h1>
+          </div>
+          <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
+            <span className="size-2 rounded-full bg-amber-500" />
+            Testnet
+          </span>
+        </div>
+      </header>
 
-      <h2 className="mt-12 text-xl font-semibold">リンク</h2>
-      <ul className="mt-4 list-disc space-y-1 pl-5">
-        {links.map((link) => (
-          <li key={link.href}>
-            <a
-              href={link.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-blue-600 underline"
-            >
-              {link.label}
-            </a>
-          </li>
-        ))}
-      </ul>
+      <main className="mx-auto grid max-w-7xl gap-6 px-6 py-8 lg:grid-cols-[1fr_320px]">
+        <div className="min-w-0">
+          <WalletDashboard />
+        </div>
 
-      <p className="mt-12 text-xs text-zinc-400">
-        XRPL Testnet のみを使用。ID は模擬データです。
-      </p>
-    </main>
+        <aside className="space-y-6">
+          <section className="rounded-lg border border-zinc-200 bg-white p-5">
+            <h2 className="text-sm font-semibold">プロジェクト概要</h2>
+            <p className="mt-2 text-xs leading-5 text-zinc-600">
+              災害救援金を、XRP Ledger
+              上でルールどおりに配られ、期限があり、追跡できる支援に変える
+              PoC。決済には RLUSD を使う。
+            </p>
+            <ol className="mt-4 space-y-3">
+              {layers.map((layer, i) => (
+                <li key={layer.title} className="flex gap-3">
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-xs font-medium text-zinc-600">
+                    {i + 1}
+                  </span>
+                  <div>
+                    <p className="text-xs font-medium">{layer.title}</p>
+                    <p className="mt-0.5 text-xs leading-5 text-zinc-500">
+                      {layer.body}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </section>
+
+          <section className="rounded-lg border border-zinc-200 bg-white p-5">
+            <h2 className="text-sm font-semibold">リンク</h2>
+            <ul className="mt-3 space-y-2">
+              {links.map((link) => (
+                <li key={link.href}>
+                  <a
+                    href={link.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs text-blue-600 hover:underline"
+                  >
+                    {link.label} ↗
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <p className="text-xs text-zinc-400">
+            XRPL Testnet のみを使用。ID は模擬データです。
+          </p>
+        </aside>
+      </main>
+    </div>
   );
 }
