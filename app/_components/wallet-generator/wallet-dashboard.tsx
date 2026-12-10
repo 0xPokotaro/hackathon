@@ -57,9 +57,10 @@ export function WalletDashboard() {
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 px-5 py-4">
           <div>
             <h2 className="text-sm font-semibold">ウォレット</h2>
-            <p className="mt-1 text-xs text-zinc-500">
-              生成すると Testnet フォーセットから XRP
-              が自動で入金されます。一覧はこのブラウザ(localStorage)に保存されます。
+            <p className="mt-1 text-xs leading-5 text-zinc-500">
+              生成すると Testnet フォーセットから XRP が自動で入金されます。
+              <br />
+              一覧はこのブラウザに保存されます。
             </p>
           </div>
           <form action={formAction}>
