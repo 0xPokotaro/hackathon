@@ -4,15 +4,27 @@
  * ダッシュボードから呼ぶ Server Action。
  * seed はブラウザの localStorage にあり、署名が必要な操作では引数で受け取る(Testnet 専用)。
  */
+import { createHash } from "node:crypto";
 import {
   AccountSetAsfFlags,
   type Client,
+  convertHexToString,
+  convertStringToHex,
   dropsToXrp,
   LedgerEntry,
   rippleTimeToUnixTime,
   unixTimeToRippleTime,
   Wallet,
 } from "xrpl";
+import {
+  type CredentialInfo,
+  checkEligibility,
+  disasterCredential,
+  KYC_CREDENTIAL,
+  KYC_VALID_DAYS,
+} from "@/lib/credentials";
+import { findDisaster } from "@/lib/disasters";
+import type { MockIdentity } from "@/lib/mock-identity";
 import { withTestnetClient } from "@/lib/xrpl/client";
 import { submitTx } from "@/lib/xrpl/submit";
 import {
@@ -170,6 +182,9 @@ export async function createEscrow(input: {
   value: string;
   finishAfterSec: number;
   cancelAfterSec: number;
+  disasterId: string;
+  kycIssuer: string | null;
+  municipality: string | null;
 }): Promise<ActionResult<string>> {
   return run("Escrow の作成", async () => {
     const value = Number(input.value);
@@ -182,6 +197,12 @@ export async function createEscrow(input: {
       throw new Error("期限は受取開始より後にしてください。");
     }
     return withTestnetClient(async (client) => {
+      await requireEligible(client, {
+        subject: input.destination,
+        kycIssuer: input.kycIssuer,
+        municipality: input.municipality,
+        disasterId: input.disasterId,
+      });
       const donor = Wallet.fromSeed(input.donorSeed);
       const now = unixTimeToRippleTime(Date.now());
       return submitTx(client, donor, {
@@ -191,19 +212,40 @@ export async function createEscrow(input: {
         Amount: tokenAmount(input.issuer, input.value),
         FinishAfter: now + finishAfterSec,
         CancelAfter: now + input.cancelAfterSec,
+        // どの災害の配分かをオンチェーンに残す
+        Memos: [
+          {
+            Memo: {
+              MemoType: toHex(DISASTER_MEMO_TYPE),
+              MemoData: toHex(input.disasterId),
+            },
+          },
+        ],
       });
     });
   });
 }
 
-/** 受取可能になった Escrow を受益者へ給付する。 */
+/** 受取可能になった Escrow を受益者へ給付する。給付の直前にも受給資格を確かめる。 */
 export async function finishEscrow(input: {
   seed: string;
   owner: string;
   sequence: number;
+  destination: string;
+  disasterId: string | null;
+  kycIssuer: string | null;
+  municipality: string | null;
 }): Promise<ActionResult<string>> {
   return run("給付", () =>
-    withTestnetClient((client) => {
+    withTestnetClient(async (client) => {
+      if (input.disasterId) {
+        await requireEligible(client, {
+          subject: input.destination,
+          kycIssuer: input.kycIssuer,
+          municipality: input.municipality,
+          disasterId: input.disasterId,
+        });
+      }
       const wallet = Wallet.fromSeed(input.seed);
       return submitTx(client, wallet, {
         TransactionType: "EscrowFinish",
@@ -358,6 +400,7 @@ async function getEscrows(
       destination: String(j.Destination),
       value,
       currency,
+      disasterId: readDisasterMemo(j.Memos),
       finishAfter:
         typeof j.FinishAfter === "number"
           ? rippleTimeToUnixTime(j.FinishAfter)
@@ -381,6 +424,7 @@ export async function fetchDashboard(input: {
   addresses: string[];
   issuer: string | null;
   escrowOwners: string[];
+  credentialSubjects: string[];
 }): Promise<ActionResult<DashboardData>> {
   return run("チェーンの読み込み", () =>
     withTestnetClient(async (client) => {
@@ -399,7 +443,213 @@ export async function fetchDashboard(input: {
       )
         .flat()
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      return { accounts, escrows };
+      const credentials = (
+        await Promise.all(
+          input.credentialSubjects
+            .filter((a) => existing.has(a))
+            .map((a) => getCredentials(client, a)),
+        )
+      ).flat();
+      return { accounts, escrows, credentials };
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// KYC と災害ごとの受給資格(Credential)
+// ---------------------------------------------------------------------------
+
+const DISASTER_MEMO_TYPE = "disaster";
+const DAY_SEC = 86400;
+
+function toHex(text: string) {
+  return convertStringToHex(text).toUpperCase();
+}
+
+function readDisasterMemo(memos: unknown): string | null {
+  if (!Array.isArray(memos)) return null;
+  for (const m of memos) {
+    const memo = (m as { Memo?: { MemoType?: string; MemoData?: string } })
+      .Memo;
+    if (
+      memo?.MemoType &&
+      memo.MemoData &&
+      convertHexToString(memo.MemoType) === DISASTER_MEMO_TYPE
+    ) {
+      return convertHexToString(memo.MemoData);
+    }
+  }
+  return null;
+}
+
+/** 模擬 ID のハッシュ。チェーンにはこれだけを載せ、ID の中身は載せない。 */
+function identityDigest(identity: MockIdentity) {
+  const canonical = JSON.stringify([
+    identity.residentId,
+    identity.name,
+    identity.birthDate,
+    identity.address,
+  ]);
+  return `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
+}
+
+async function getCredentials(
+  client: Client,
+  subject: string,
+): Promise<CredentialInfo[]> {
+  const res = await client.request({
+    command: "account_objects",
+    account: subject,
+    type: "credential",
+    ledger_index: "validated",
+  });
+  return res.result.account_objects
+    .filter((o) => o.LedgerEntryType === "Credential")
+    .map((o) => {
+      const c = o as LedgerEntry.Credential;
+      const flags = typeof c.Flags === "number" ? c.Flags : 0;
+      return {
+        subject: c.Subject,
+        issuer: c.Issuer,
+        type: convertHexToString(c.CredentialType),
+        accepted: (flags & LSF_ACCEPTED) !== 0,
+        expiration:
+          c.Expiration !== undefined
+            ? rippleTimeToUnixTime(c.Expiration)
+            : null,
+        uri: c.URI ? convertHexToString(c.URI) : null,
+      } satisfies CredentialInfo;
+    })
+    .filter((c) => c.subject === subject);
+}
+
+/** Credential の lsfAccepted フラグ */
+const LSF_ACCEPTED = 0x00010000;
+
+async function requireEligible(
+  client: Client,
+  input: {
+    subject: string;
+    kycIssuer: string | null;
+    municipality: string | null;
+    disasterId: string;
+  },
+) {
+  const result = checkEligibility({
+    credentials: await getCredentials(client, input.subject),
+    now: Date.now(),
+    ...input,
+  });
+  if (!result.ok) throw new Error(`受給資格を確認できません: ${result.reason}`);
+  return result.severity;
+}
+
+/** 発行者が Credential を作り、受け取る人がそれを受け入れる。 */
+async function issueCredential(
+  client: Client,
+  input: {
+    issuer: Wallet;
+    subject: Wallet;
+    type: string;
+    expirationSec: number;
+    uri: string;
+  },
+) {
+  const now = unixTimeToRippleTime(Date.now());
+  await submitTx(client, input.issuer, {
+    TransactionType: "CredentialCreate",
+    Account: input.issuer.address,
+    Subject: input.subject.address,
+    CredentialType: toHex(input.type),
+    Expiration: now + input.expirationSec,
+    URI: toHex(input.uri),
+  });
+  return submitTx(client, input.subject, {
+    TransactionType: "CredentialAccept",
+    Account: input.subject.address,
+    Issuer: input.issuer.address,
+    CredentialType: toHex(input.type),
+  });
+}
+
+/** KYC 機関が本人確認済みの資格を発行する(すべての災害で使い回す)。 */
+export async function issueKyc(input: {
+  kycSeed: string;
+  beneficiarySeed: string;
+  identity: MockIdentity;
+}): Promise<ActionResult<string>> {
+  return run("KYC 資格の発行", () =>
+    withTestnetClient((client) =>
+      issueCredential(client, {
+        issuer: Wallet.fromSeed(input.kycSeed),
+        subject: Wallet.fromSeed(input.beneficiarySeed),
+        type: KYC_CREDENTIAL,
+        expirationSec: KYC_VALID_DAYS * DAY_SEC,
+        uri: identityDigest(input.identity),
+      }),
+    ),
+  );
+}
+
+/**
+ * 災害への申請。自治体が、KYC 済みであることと住所が被災エリアにあることを確かめ、
+ * 被害区分つきの受給資格を発行する。
+ */
+export async function applyForDisaster(input: {
+  municipalitySeed: string;
+  beneficiarySeed: string;
+  kycIssuer: string;
+  disasterId: string;
+  identity: MockIdentity;
+}): Promise<ActionResult<string>> {
+  return run("災害への申請", async () => {
+    const disaster = findDisaster(input.disasterId);
+    if (!disaster) throw new Error("災害が見つかりません。");
+    const severity = disaster.affectedAreas[input.identity.area];
+    if (!severity) {
+      throw new Error(`${input.identity.area}は${disaster.name}の対象外です。`);
+    }
+    return withTestnetClient(async (client) => {
+      const subject = Wallet.fromSeed(input.beneficiarySeed);
+      const credentials = await getCredentials(client, subject.address);
+      const now = Date.now();
+      const kyc = credentials.find(
+        (c) =>
+          c.issuer === input.kycIssuer &&
+          c.type === KYC_CREDENTIAL &&
+          c.accepted &&
+          (c.expiration === null || c.expiration > now),
+      );
+      if (!kyc) throw new Error("先に KYC 資格が必要です。");
+      if (kyc.uri !== identityDigest(input.identity)) {
+        throw new Error("KYC を受けた ID と申請の ID が一致しません。");
+      }
+      return issueCredential(client, {
+        issuer: Wallet.fromSeed(input.municipalitySeed),
+        subject,
+        type: disasterCredential(disaster.id, severity),
+        expirationSec: disaster.supportDays * DAY_SEC,
+        uri: identityDigest(input.identity),
+      });
+    });
+  });
+}
+
+/** 発行者が Credential を取り消す。 */
+export async function revokeCredential(input: {
+  issuerSeed: string;
+  subject: string;
+  type: string;
+}): Promise<ActionResult<string>> {
+  return run("資格の取り消し", () =>
+    withTestnetClient((client) => {
+      const issuer = Wallet.fromSeed(input.issuerSeed);
+      return submitTx(client, issuer, {
+        TransactionType: "CredentialDelete",
+        Account: issuer.address,
+        Subject: input.subject,
+        CredentialType: toHex(input.type),
+      });
     }),
   );
 }

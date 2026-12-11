@@ -26,6 +26,8 @@ export function SetupPanel({
 }) {
   const issuer = wallets.find((w) => w.role === "issuer") ?? null;
   const issuerState = issuer ? accounts.get(issuer.address) : undefined;
+  const kycIssuer = wallets.find((w) => w.role === "kyc") ?? null;
+  const municipality = wallets.find((w) => w.role === "municipality") ?? null;
   const donors = wallets.filter((w) => w.role === "donor");
   const beneficiaries = wallets.filter((w) => w.role === "beneficiary");
   const fundedDonors = donors.filter(
@@ -83,6 +85,37 @@ export function SetupPanel({
       ) : null,
     },
     {
+      done: kycIssuer !== null,
+      title: "KYC 機関を作る",
+      detail: kycIssuer ? (
+        <Address value={kycIssuer.address} />
+      ) : (
+        "本人確認済みの資格を発行します(全災害で共通)。"
+      ),
+      action: !kycIssuer ? (
+        <SmallButton disabled={busy !== null} onClick={() => create("kyc")}>
+          {busy === "create-kyc" ? "作成中…" : "+ KYC 機関"}
+        </SmallButton>
+      ) : null,
+    },
+    {
+      done: municipality !== null,
+      title: "自治体を作る",
+      detail: municipality ? (
+        <Address value={municipality.address} />
+      ) : (
+        "災害ごとの受給資格を発行します。"
+      ),
+      action: !municipality ? (
+        <SmallButton
+          disabled={busy !== null}
+          onClick={() => create("municipality")}
+        >
+          {busy === "create-municipality" ? "作成中…" : "+ 自治体"}
+        </SmallButton>
+      ) : null,
+    },
+    {
       done: donors.length > 0,
       title: "寄付者を作る",
       detail: `${donors.length} 件`,
@@ -122,7 +155,7 @@ export function SetupPanel({
   return (
     <section className="rounded-lg border border-zinc-200 bg-white px-5 py-4">
       <h2 className="text-sm font-semibold">セットアップ</h2>
-      <ol className="mt-3 grid gap-3 md:grid-cols-2">
+      <ol className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {steps.map((step, i) => (
           <li
             key={step.title}

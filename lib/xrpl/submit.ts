@@ -11,6 +11,9 @@ const RESULT_MESSAGES: Record<string, string> = {
   tecUNFUNDED: "残高が足りません。",
   tecNO_TARGET: "対象の Escrow が見つかりません(処理済みの可能性があります)。",
   tecNO_DST: "送り先のアカウントが存在しません。",
+  tecDUPLICATE: "同じ資格がすでにあります。",
+  tecNO_ENTRY: "対象の資格が見つかりません。",
+  tecEXPIRED: "期限切れです。",
   tecPATH_DRY: "送金経路がありません(トラストラインを確認してください)。",
 };
 

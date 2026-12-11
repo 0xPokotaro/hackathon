@@ -1,3 +1,4 @@
+import { AREAS, DISASTERS, SEVERITY_LABELS } from "@/lib/disasters";
 import { Dashboard } from "./_components/dashboard/dashboard";
 
 const layers = [
@@ -53,6 +54,51 @@ export default function Home() {
         </div>
 
         <aside className="space-y-6">
+          <section className="rounded-lg border border-zinc-200 bg-white p-5">
+            <h2 className="text-sm font-semibold">災害と被災エリア(架空)</h2>
+            <p className="mt-2 text-xs leading-5 text-zinc-500">
+              被害オラクルができるまでは固定データ。自治体はこの表で住所と照合して受給資格を発行する。
+            </p>
+            <table className="mt-3 w-full text-left text-xs">
+              <thead className="text-zinc-500">
+                <tr>
+                  <th className="py-1 font-medium">災害</th>
+                  {AREAS.map((a) => (
+                    <th key={a} className="py-1 font-medium">
+                      {a}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {DISASTERS.map((d) => (
+                  <tr key={d.id}>
+                    <td className="py-1.5 pr-2">
+                      {d.name.replace("架空市 ", "")}
+                    </td>
+                    {AREAS.map((a) => {
+                      const severity = d.affectedAreas[a];
+                      return (
+                        <td
+                          key={a}
+                          className={
+                            severity === "SEVERE"
+                              ? "text-red-600"
+                              : severity === "MODERATE"
+                                ? "text-amber-700"
+                                : "text-zinc-400"
+                          }
+                        >
+                          {severity ? SEVERITY_LABELS[severity] : "対象外"}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+
           <section className="rounded-lg border border-zinc-200 bg-white p-5">
             <h2 className="text-sm font-semibold">プロジェクト概要</h2>
             <p className="mt-2 text-xs leading-5 text-zinc-600">

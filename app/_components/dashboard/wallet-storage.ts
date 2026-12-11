@@ -1,3 +1,5 @@
+import { AREAS } from "@/lib/disasters";
+import type { MockIdentity } from "@/lib/mock-identity";
 import type { StoredWallet, WalletRole } from "./types";
 
 /**
@@ -7,10 +9,31 @@ import type { StoredWallet, WalletRole } from "./types";
  */
 const STORAGE_KEY = "xrpl-testnet-wallets";
 const EMPTY: StoredWallet[] = [];
-const ROLES: WalletRole[] = ["issuer", "donor", "beneficiary"];
+const ROLES: WalletRole[] = [
+  "issuer",
+  "donor",
+  "beneficiary",
+  "kyc",
+  "municipality",
+];
 
 let cache: StoredWallet[] | null = null;
 const listeners = new Set<() => void>();
+
+function toIdentity(value: unknown): MockIdentity | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v.residentId === "string" &&
+    typeof v.name === "string" &&
+    typeof v.birthDate === "string" &&
+    typeof v.address === "string" &&
+    AREAS.includes(v.area as MockIdentity["area"])
+  ) {
+    return v as MockIdentity;
+  }
+  return undefined;
+}
 
 /** 保存形式の検証。役割が無い古いデータは寄付者として読む。 */
 function toStoredWallet(value: unknown): StoredWallet | null {
@@ -31,6 +54,7 @@ function toStoredWallet(value: unknown): StoredWallet | null {
     seed: v.seed,
     role,
     createdAt: v.createdAt,
+    identity: toIdentity(v.identity),
   };
 }
 
@@ -87,6 +111,12 @@ export function addWallet(wallet: StoredWallet) {
 
 export function updateWalletRole(address: string, role: WalletRole) {
   write(getSnapshot().map((w) => (w.address === address ? { ...w, role } : w)));
+}
+
+export function setIdentity(address: string, identity: MockIdentity) {
+  write(
+    getSnapshot().map((w) => (w.address === address ? { ...w, identity } : w)),
+  );
 }
 
 export function removeWallet(address: string) {

@@ -4,12 +4,14 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { TOKEN_CODE } from "@/lib/xrpl/token";
 import { fetchDashboard } from "./actions";
 import { EscrowPanel, escrowStatus } from "./escrow-panel";
+import { KycPanel } from "./kyc-panel";
 import { SetupPanel } from "./setup-panel";
 import type { ActionResult, DashboardData } from "./types";
 import { formatAmount, StatCard, TxLink } from "./ui";
@@ -25,7 +27,11 @@ export type Perform = (
   fn: () => Promise<ActionResult<unknown>>,
 ) => Promise<boolean>;
 
-const EMPTY_DATA: DashboardData = { accounts: [], escrows: [] };
+const EMPTY_DATA: DashboardData = {
+  accounts: [],
+  escrows: [],
+  credentials: [],
+};
 const AUTO_REFRESH_MS = 20_000;
 
 export function Dashboard() {
@@ -41,14 +47,24 @@ export function Dashboard() {
   const [now, setNow] = useState(0);
 
   const issuer = wallets.find((w) => w.role === "issuer") ?? null;
+  const kycIssuer = wallets.find((w) => w.role === "kyc") ?? null;
+  const municipality = wallets.find((w) => w.role === "municipality") ?? null;
   const addresses = wallets.map((w) => w.address).join(",");
   const escrowOwners = wallets
-    .filter((w) => w.role !== "issuer")
+    .filter((w) => w.role === "donor" || w.role === "beneficiary")
+    .map((w) => w.address)
+    .join(",");
+  const credentialSubjects = wallets
+    .filter((w) => w.role === "beneficiary")
     .map((w) => w.address)
     .join(",");
   const issuerAddress = issuer?.address ?? null;
 
+  // 遅れて返ってきた古い読み込み結果で、新しい結果を上書きしないための連番
+  const requestId = useRef(0);
+
   const refresh = useCallback(async () => {
+    const id = ++requestId.current;
     if (!addresses) {
       setData(EMPTY_DATA);
       return;
@@ -58,11 +74,15 @@ export function Dashboard() {
       addresses: addresses.split(","),
       issuer: issuerAddress,
       escrowOwners: escrowOwners ? escrowOwners.split(",") : [],
+      credentialSubjects: credentialSubjects
+        ? credentialSubjects.split(",")
+        : [],
     });
+    if (id !== requestId.current) return;
     setLoading(false);
     if (res.ok) setData(res.data);
     else setNotice({ kind: "error", text: res.error });
-  }, [addresses, issuerAddress, escrowOwners]);
+  }, [addresses, issuerAddress, escrowOwners, credentialSubjects]);
 
   useEffect(() => {
     refresh();
@@ -185,11 +205,24 @@ export function Dashboard() {
         perform={perform}
       />
 
+      <KycPanel
+        wallets={wallets}
+        credentials={data.credentials}
+        kycIssuer={kycIssuer}
+        municipality={municipality}
+        now={now}
+        busy={busy}
+        perform={perform}
+      />
+
       <EscrowPanel
         wallets={wallets}
         accounts={accounts}
         escrows={data.escrows}
+        credentials={data.credentials}
         issuer={issuer}
+        kycIssuer={kycIssuer}
+        municipality={municipality}
         now={now}
         busy={busy}
         perform={perform}

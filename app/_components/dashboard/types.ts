@@ -1,9 +1,19 @@
-export type WalletRole = "issuer" | "donor" | "beneficiary";
+import type { CredentialInfo } from "@/lib/credentials";
+import type { MockIdentity } from "@/lib/mock-identity";
+
+export type WalletRole =
+  | "issuer"
+  | "donor"
+  | "beneficiary"
+  | "kyc"
+  | "municipality";
 
 export const ROLE_LABELS: Record<WalletRole, string> = {
   issuer: "発行者",
   donor: "寄付者",
   beneficiary: "受益者",
+  kyc: "KYC 機関",
+  municipality: "自治体",
 };
 
 /** ブラウザに保存するウォレット。Testnet 専用なので seed も平文で持つ。 */
@@ -12,6 +22,8 @@ export type StoredWallet = {
   seed: string;
   role: WalletRole;
   createdAt: string;
+  /** 受益者の模擬 ID(合成データ)。ブラウザにだけ保存し、チェーンには載せない。 */
+  identity?: MockIdentity;
 };
 
 export type ActionResult<T> =
@@ -38,6 +50,8 @@ export type EscrowRecord = {
   destination: string;
   value: string;
   currency: string;
+  /** EscrowCreate の Memo に記録した災害 ID */
+  disasterId: string | null;
   /** UNIX ミリ秒 */
   finishAfter: number | null;
   cancelAfter: number | null;
@@ -51,4 +65,5 @@ export type EscrowRecord = {
 export type DashboardData = {
   accounts: AccountState[];
   escrows: EscrowRecord[];
+  credentials: CredentialInfo[];
 };

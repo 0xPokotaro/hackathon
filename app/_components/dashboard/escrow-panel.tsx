@@ -1,6 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import {
+  type CredentialInfo,
+  checkEligibility,
+  type Eligibility,
+} from "@/lib/credentials";
+import { DISASTERS, findDisaster, SEVERITY_LABELS } from "@/lib/disasters";
 import { TOKEN_CODE } from "@/lib/xrpl/token";
 import { cancelEscrow, createEscrow, finishEscrow } from "./actions";
 import type { Perform } from "./dashboard";
@@ -49,7 +55,10 @@ export function EscrowPanel({
   wallets,
   accounts,
   escrows,
+  credentials,
   issuer,
+  kycIssuer,
+  municipality,
   now,
   busy,
   perform,
@@ -57,15 +66,28 @@ export function EscrowPanel({
   wallets: StoredWallet[];
   accounts: Map<string, AccountState>;
   escrows: EscrowRecord[];
+  credentials: CredentialInfo[];
   issuer: StoredWallet | null;
+  kycIssuer: StoredWallet | null;
+  municipality: StoredWallet | null;
   now: number;
   busy: string | null;
   perform: Perform;
 }) {
+  const eligibility = (subject: string, disasterId: string) =>
+    checkEligibility({
+      credentials,
+      subject,
+      kycIssuer: kycIssuer?.address ?? null,
+      municipality: municipality?.address ?? null,
+      disasterId,
+      now,
+    });
   const donors = wallets.filter((w) => w.role === "donor");
   const beneficiaries = wallets.filter((w) => w.role === "beneficiary");
   const byAddress = new Map(wallets.map((w) => [w.address, w]));
 
+  const [disasterId, setDisasterId] = useState(DISASTERS[0].id);
   const [donor, setDonor] = useState("");
   const [beneficiary, setBeneficiary] = useState("");
   const [value, setValue] = useState("100");
@@ -83,6 +105,9 @@ export function EscrowPanel({
     : (beneficiaries[0]?.address ?? "");
   const donorBalance = accounts.get(donorAddress)?.token ?? null;
   const beneficiaryHasLine = accounts.get(beneficiaryAddress)?.token != null;
+  const beneficiaryEligibility = beneficiaryAddress
+    ? eligibility(beneficiaryAddress, disasterId)
+    : null;
 
   const problem = !issuer
     ? "先に発行者を作成してください。"
@@ -96,7 +121,9 @@ export function EscrowPanel({
             ? `寄付者の ${TOKEN_CODE} 残高が足りません。`
             : !beneficiaryHasLine
               ? "受益者にトラストラインがありません(ウォレット一覧から設定できます)。"
-              : null;
+              : beneficiaryEligibility && !beneficiaryEligibility.ok
+                ? `この受益者には給付できません: ${beneficiaryEligibility.reason}`
+                : null;
 
   const submit = () => {
     const donorWallet = byAddress.get(donorAddress);
@@ -109,6 +136,9 @@ export function EscrowPanel({
         value,
         finishAfterSec: finishSec,
         cancelAfterSec: cancelSec,
+        disasterId,
+        kycIssuer: kycIssuer?.address ?? null,
+        municipality: municipality?.address ?? null,
       }),
     );
   };
@@ -121,12 +151,26 @@ export function EscrowPanel({
           寄付者の {TOKEN_CODE} を Escrow
           に入れて受益者に配分します。受取開始後は受益者へ給付でき、
           <br />
-          期限を過ぎて受け取られなかった資金は寄付者へ返還できます。一覧はチェーンの取引履歴から作っています。
+          期限を過ぎて受け取られなかった資金は寄付者へ返還できます。作成時と給付時に、受益者の
+          KYC と災害の受給資格(Credential)をチェーンで確認します。
         </>
       }
     >
-      <div className="grid gap-3 border-b border-zinc-200 bg-zinc-50 px-5 py-4 text-xs sm:grid-cols-2 lg:grid-cols-6 lg:items-end">
-        <Field label="寄付者" className="lg:col-span-1">
+      <div className="grid gap-3 border-b border-zinc-200 bg-zinc-50 px-5 py-4 text-xs sm:grid-cols-2 lg:grid-cols-4 lg:items-end">
+        <Field label="災害">
+          <select
+            value={disasterId}
+            onChange={(e) => setDisasterId(e.target.value)}
+            className="w-full rounded border border-zinc-300 bg-white px-2 py-1.5"
+          >
+            {DISASTERS.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="寄付者">
           <select
             value={donorAddress}
             onChange={(e) => setDonor(e.target.value)}
@@ -140,17 +184,21 @@ export function EscrowPanel({
             ))}
           </select>
         </Field>
-        <Field label="受益者" className="lg:col-span-1">
+        <Field label="受益者">
           <select
             value={beneficiaryAddress}
             onChange={(e) => setBeneficiary(e.target.value)}
             className="w-full rounded border border-zinc-300 bg-white px-2 py-1.5"
           >
-            {beneficiaries.map((w) => (
-              <option key={w.address} value={w.address}>
-                {w.address.slice(0, 8)}…
-              </option>
-            ))}
+            {beneficiaries.map((w) => {
+              const el = eligibility(w.address, disasterId);
+              return (
+                <option key={w.address} value={w.address}>
+                  {w.identity?.name ?? `${w.address.slice(0, 8)}…`}(
+                  {el.ok ? `認定 ${SEVERITY_LABELS[el.severity]}` : "資格なし"})
+                </option>
+              );
+            })}
           </select>
         </Field>
         <Field label={`金額(${TOKEN_CODE})`}>
@@ -198,7 +246,7 @@ export function EscrowPanel({
           {busy === "create-escrow" ? "作成中…" : "Escrow を作成"}
         </button>
         {problem && (
-          <p className="text-amber-700 sm:col-span-2 lg:col-span-6">
+          <p className="text-amber-700 sm:col-span-2 lg:col-span-4">
             {problem}
           </p>
         )}
@@ -228,6 +276,9 @@ export function EscrowPanel({
                   escrow={e}
                   now={now}
                   byAddress={byAddress}
+                  eligibility={eligibility}
+                  kycIssuer={kycIssuer?.address ?? null}
+                  municipality={municipality?.address ?? null}
                   busy={busy}
                   perform={perform}
                 />
@@ -262,16 +313,27 @@ function EscrowRow({
   escrow: e,
   now,
   byAddress,
+  eligibility,
+  kycIssuer,
+  municipality,
   busy,
   perform,
 }: {
   escrow: EscrowRecord;
   now: number;
   byAddress: Map<string, StoredWallet>;
+  eligibility: (subject: string, disasterId: string) => Eligibility;
+  kycIssuer: string | null;
+  municipality: string | null;
   busy: string | null;
   perform: Perform;
 }) {
   const status = escrowStatus(e, now);
+  const disaster = e.disasterId ? findDisaster(e.disasterId) : undefined;
+  // 災害に紐づく Escrow は、給付の時点でも受給資格が有効でなければならない
+  const finishCheck = e.disasterId
+    ? eligibility(e.destination, e.disasterId)
+    : null;
   const key = (name: string) => `${name}-${e.owner}-${e.sequence}`;
   const ownerSeed = byAddress.get(e.owner)?.seed;
   const destinationSeed = byAddress.get(e.destination)?.seed;
@@ -283,6 +345,9 @@ function EscrowRow({
     <tr className="align-middle">
       <td className="px-4 py-3">
         <StatusBadge status={status} escrow={e} now={now} />
+        <p className="mt-1 text-xs text-zinc-400">
+          {disaster?.name ?? e.disasterId ?? "災害の指定なし"}
+        </p>
       </td>
       <td className="px-4 py-3 text-xs">
         <Address value={e.owner} /> <span className="text-zinc-400">→</span>{" "}
@@ -308,7 +373,12 @@ function EscrowRow({
         </div>
       </td>
       <td className="px-4 py-3 text-right">
-        {status === "claimable" && finishSeed && (
+        {status === "claimable" && finishCheck && !finishCheck.ok && (
+          <span className="text-xs text-red-600" title={finishCheck.reason}>
+            資格なし
+          </span>
+        )}
+        {status === "claimable" && finishSeed && finishCheck?.ok !== false && (
           <SmallButton
             tone="primary"
             disabled={busy !== null}
@@ -318,6 +388,10 @@ function EscrowRow({
                   seed: finishSeed,
                   owner: e.owner,
                   sequence: e.sequence,
+                  destination: e.destination,
+                  disasterId: e.disasterId,
+                  kycIssuer,
+                  municipality,
                 }),
               )
             }
