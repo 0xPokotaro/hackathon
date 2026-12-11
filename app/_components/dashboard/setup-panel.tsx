@@ -1,5 +1,11 @@
 "use client";
 
+import {
+  DONOR_PROGRAM_IDS,
+  DONOR_PROGRAMS,
+  type DonorProgramId,
+  programOf,
+} from "@/lib/donor-programs";
 import { TOKEN_CODE } from "@/lib/xrpl/token";
 import { createWallet, setupIssuer } from "./actions";
 import type { Perform } from "./dashboard";
@@ -34,14 +40,17 @@ export function SetupPanel({
     (w) => Number(accounts.get(w.address)?.token ?? 0) > 0,
   );
 
-  const create = (role: WalletRole) =>
+  const donorPrograms = new Set(donors.map((w) => programOf(w.program)));
+
+  const create = (role: WalletRole, program?: DonorProgramId) =>
     perform(
-      `create-${role}`,
-      `${ROLE_LABELS[role]}ウォレットの生成`,
+      program ? `create-${role}-${program}` : `create-${role}`,
+      `${program ? DONOR_PROGRAMS[program].label : ROLE_LABELS[role]}ウォレットの生成`,
       async () => {
         const res = await createWallet({
           role,
           issuer: issuer?.address ?? null,
+          program,
         });
         if (res.ok) addWallet(res.data);
         return res;
@@ -116,16 +125,30 @@ export function SetupPanel({
       ) : null,
     },
     {
-      done: donors.length > 0,
-      title: "寄付者を作る",
-      detail: `${donors.length} 件`,
+      // 資金が重なるところを見せるため、2種類以上の寄付者をそろえる
+      done: donorPrograms.size >= 2,
+      title: "寄付者(国・県・NGO)を作る",
+      detail:
+        donors.length > 0
+          ? DONOR_PROGRAM_IDS.map(
+              (p) =>
+                `${DONOR_PROGRAMS[p].label} ${donors.filter((w) => programOf(w.program) === p).length}`,
+            ).join("・")
+          : "種類ごとに給付ルールが違います。2種類以上作ってください。",
       action: (
-        <SmallButton
-          disabled={busy !== null || !issuer}
-          onClick={() => create("donor")}
-        >
-          {busy === "create-donor" ? "作成中…" : "+ 寄付者"}
-        </SmallButton>
+        <div className="flex shrink-0 gap-1">
+          {DONOR_PROGRAM_IDS.map((p) => (
+            <SmallButton
+              key={p}
+              disabled={busy !== null || !issuer}
+              onClick={() => create("donor", p)}
+            >
+              {busy === `create-donor-${p}`
+                ? "作成中…"
+                : `+ ${DONOR_PROGRAMS[p].label}`}
+            </SmallButton>
+          ))}
+        </div>
       ),
     },
     {

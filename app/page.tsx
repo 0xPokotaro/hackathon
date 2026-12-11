@@ -1,3 +1,4 @@
+import { zoneSeverity } from "@/lib/damage-oracle";
 import { AREAS, DISASTERS, SEVERITY_LABELS } from "@/lib/disasters";
 import { Dashboard } from "./_components/dashboard/dashboard";
 import { FlowDiagram } from "./_components/flow-diagram";
@@ -5,7 +6,7 @@ import { FlowDiagram } from "./_components/flow-diagram";
 const layers = [
   {
     title: "受給資格の検証",
-    body: "被害スコアを出す AI オラクルと模擬デジタル ID で、申請者が被災ゾーンに住んでいることを確認する。",
+    body: "複数のデータを信頼度で重み付けして統合し、ゾーンごとに被害スコアと被害区分を出すオラクルと、模擬デジタル ID で、申請者が被災ゾーンに住んでいることを確認する。",
   },
   {
     title: "ルールどおりの自動給付",
@@ -13,7 +14,7 @@ const layers = [
   },
   {
     title: "寄付者ごとの資金追跡",
-    body: "寄付者ごとの条件(地域・対象者・期間・使い道)を守り、資金の流れを寄付者単位で追える。",
+    body: "国・県・NGO がそれぞれ独自の給付ルールで同じ世帯に重ねて配分する。ルールと根拠は Escrow の Memo に残り、資金の流れを寄付者単位で追える。",
   },
   {
     title: "期限切れと返還",
@@ -59,7 +60,7 @@ export default function Home() {
           <section className="rounded-lg border border-zinc-200 bg-white p-5">
             <h2 className="text-sm font-semibold">災害と被災エリア(架空)</h2>
             <p className="mt-2 text-xs leading-5 text-zinc-500">
-              被害オラクルができるまでは固定データ。自治体はこの表で住所と照合して受給資格を発行する。
+              被害オラクルが合成データから判定した結果。自治体はこの判定と住所を照合して受給資格を発行する。
             </p>
             <table className="mt-3 w-full text-left text-xs">
               <thead className="text-zinc-500">
@@ -79,7 +80,7 @@ export default function Home() {
                       {d.name.replace("架空市 ", "")}
                     </td>
                     {AREAS.map((a) => {
-                      const severity = d.affectedAreas[a];
+                      const severity = zoneSeverity(d, a);
                       return (
                         <td
                           key={a}

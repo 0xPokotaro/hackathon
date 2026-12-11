@@ -1,4 +1,5 @@
 import { AREAS } from "@/lib/disasters";
+import { type DonorProgramId, isDonorProgram } from "@/lib/donor-programs";
 import type { MockIdentity } from "@/lib/mock-identity";
 import type { StoredWallet, WalletRole } from "./types";
 
@@ -55,6 +56,7 @@ function toStoredWallet(value: unknown): StoredWallet | null {
     role,
     createdAt: v.createdAt,
     identity: toIdentity(v.identity),
+    program: isDonorProgram(v.program) ? v.program : undefined,
   };
 }
 
@@ -111,6 +113,12 @@ export function addWallet(wallet: StoredWallet) {
 
 export function updateWalletRole(address: string, role: WalletRole) {
   write(getSnapshot().map((w) => (w.address === address ? { ...w, role } : w)));
+}
+
+export function setProgram(address: string, program: DonorProgramId) {
+  write(
+    getSnapshot().map((w) => (w.address === address ? { ...w, program } : w)),
+  );
 }
 
 export function setIdentity(address: string, identity: MockIdentity) {

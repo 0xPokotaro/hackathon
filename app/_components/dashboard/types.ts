@@ -1,5 +1,6 @@
 import type { CredentialInfo } from "@/lib/credentials";
 import type { Severity } from "@/lib/disasters";
+import type { DonorProgramId } from "@/lib/donor-programs";
 import type { MockIdentity } from "@/lib/mock-identity";
 
 export type WalletRole =
@@ -25,6 +26,8 @@ export type StoredWallet = {
   createdAt: string;
   /** 受益者の模擬 ID(合成データ)。ブラウザにだけ保存し、チェーンには載せない。 */
   identity?: MockIdentity;
+  /** 寄付者の種類(国・県・NGO)。Escrow を作るときに Memo へ記録する */
+  program?: DonorProgramId;
 };
 
 export type ActionResult<T> =
@@ -49,7 +52,7 @@ export type PayoutBasis = {
   severity: Severity;
   /** 繰り返し被災した世帯として上乗せしたか */
   repeat: boolean;
-  /** その世帯がその災害で受け取れる額(上限適用後) */
+  /** その世帯がその災害で、この種類の寄付者から受け取れる額(上限適用後) */
   entitlement: number;
 };
 
@@ -64,6 +67,8 @@ export type EscrowRecord = {
   tokenIssuer: string | null;
   /** EscrowCreate の Memo に記録した給付条件(災害 ID と、寄付者が信頼する発行者) */
   disasterId: string | null;
+  /** 寄付者の種類。種類の記録が無い Escrow では null(国として扱う) */
+  program: DonorProgramId | null;
   kycIssuer: string | null;
   municipality: string | null;
   /** 給付額の根拠。ルールエンジン導入前の Escrow では null */

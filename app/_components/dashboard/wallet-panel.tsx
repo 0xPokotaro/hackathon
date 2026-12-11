@@ -1,6 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import {
+  DONOR_PROGRAM_IDS,
+  DONOR_PROGRAMS,
+  type DonorProgramId,
+  programOf,
+} from "@/lib/donor-programs";
 import { TESTNET_EXPLORER_URL } from "@/lib/xrpl/constants";
 import { TOKEN_CODE } from "@/lib/xrpl/token";
 import { createWallet, issueToken, setTrustLine } from "./actions";
@@ -12,7 +18,12 @@ import {
   type WalletRole,
 } from "./types";
 import { CopyButton, formatAmount, Panel, SmallButton } from "./ui";
-import { addWallet, removeWallet, updateWalletRole } from "./wallet-storage";
+import {
+  addWallet,
+  removeWallet,
+  setProgram,
+  updateWalletRole,
+} from "./wallet-storage";
 
 const ISSUE_AMOUNT = "1000";
 const ROLES = Object.keys(ROLE_LABELS) as WalletRole[];
@@ -161,6 +172,22 @@ function WalletRow({
             </option>
           ))}
         </select>
+        {wallet.role === "donor" && (
+          <select
+            value={programOf(wallet.program)}
+            onChange={(e) =>
+              setProgram(wallet.address, e.target.value as DonorProgramId)
+            }
+            title="寄付者の種類"
+            className="ml-1 rounded border border-zinc-300 px-1.5 py-0.5 text-xs"
+          >
+            {DONOR_PROGRAM_IDS.map((p) => (
+              <option key={p} value={p}>
+                {DONOR_PROGRAMS[p].label}
+              </option>
+            ))}
+          </select>
+        )}
       </td>
       <td className="px-4 py-3">
         <div className="flex items-center gap-2">

@@ -1,16 +1,18 @@
 /**
  * 給付額のルールエンジン。
  *
- * 1世帯(= 受益者のウォレット1つ)が1つの災害で受け取れる額を、次の順で決める。
+ * 1世帯(= 受益者のウォレット1つ)が1つの災害で、1種類の寄付者(国・県・NGO)から受け取れる額を、
+ * 次の順で決める。ルールは寄付者の種類ごとに違う(lib/donor-programs.ts)。
  *   1. 基本額 × 被害区分の係数
  *   2. 繰り返し被災した世帯なら上乗せ
  *   3. 世帯ごとの上限で頭打ち
- * 複数の寄付者が同じ世帯に配分してもよいが、合計がこの額を超えないようにする。
+ * 同じ種類の寄付者が複数いて同じ世帯に配分してもよいが、その種類の合計がこの額を超えないようにする。
  *
  * クライアント(画面の試算)とサーバー(Escrow 作成時の検証)の両方で使うので、純粋な関数だけにする。
  */
 import { type CredentialInfo, parseDisasterCredential } from "./credentials";
 import type { Severity } from "./disasters";
+import { type DonorProgramId, programOf } from "./donor-programs";
 
 export type PayoutRule = {
   /** 1世帯あたりの基本額(RLUSD) */
@@ -19,7 +21,7 @@ export type PayoutRule = {
   severityMultiplier: Record<Severity, number>;
   /** 繰り返し被災した世帯への上乗せ額(RLUSD) */
   repeatBonus: number;
-  /** 1世帯がこの災害で受け取れる上限(RLUSD、すべての寄付者の合計) */
+  /** 1世帯がこの災害でこの種類の寄付者から受け取れる上限(RLUSD、同じ種類の寄付者の合計) */
   householdCap: number;
 };
 
@@ -85,6 +87,8 @@ export function isRepeatHousehold(input: {
 export type AllocatedEscrow = {
   destination: string;
   disasterId: string | null;
+  /** 寄付者の種類。記録が無い Escrow は国として数える */
+  program: DonorProgramId | null;
   tokenIssuer: string | null;
   value: string;
   outcome: "active" | "finished" | "cancelled";
@@ -93,13 +97,14 @@ export type AllocatedEscrow = {
 };
 
 /**
- * この世帯にこの災害で配分済みの額(すべての寄付者の合計)。
+ * この世帯にこの災害で、この種類の寄付者が配分済みの額(同じ種類の寄付者の合計)。
  * 給付済みと、まだ受け取れる Escrow を数える。返還済みと期限切れ(もう給付できない)は数えない。
  */
 export function allocatedAmount(input: {
   escrows: AllocatedEscrow[];
   destination: string;
   disasterId: string;
+  program: DonorProgramId;
   tokenIssuer: string;
   now: number;
 }) {
@@ -108,6 +113,7 @@ export function allocatedAmount(input: {
     if (
       e.destination !== input.destination ||
       e.disasterId !== input.disasterId ||
+      programOf(e.program) !== input.program ||
       e.tokenIssuer !== input.tokenIssuer
     ) {
       continue;

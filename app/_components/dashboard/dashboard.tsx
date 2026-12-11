@@ -10,6 +10,7 @@ import {
 } from "react";
 import { TOKEN_CODE } from "@/lib/xrpl/token";
 import { fetchDashboard } from "./actions";
+import { DonorPanel } from "./donor-panel";
 import { EscrowPanel, escrowStatus } from "./escrow-panel";
 import { KycPanel } from "./kyc-panel";
 import { SetupPanel } from "./setup-panel";
@@ -18,6 +19,7 @@ import { formatAmount, StatCard, TxLink } from "./ui";
 import { WalletPanel } from "./wallet-panel";
 import { getServerSnapshot, getSnapshot, subscribe } from "./wallet-storage";
 import { useWeatherOracle, WeatherPanel } from "./weather-panel";
+import { ZonePanel } from "./zone-panel";
 
 type Notice = { kind: "success" | "error"; text: string; hash?: string };
 
@@ -232,6 +234,8 @@ export function Dashboard() {
 
       <WeatherPanel oracle={oracle} busy={busy} perform={perform} />
 
+      <ZonePanel />
+
       <KycPanel
         wallets={wallets}
         credentials={data.credentials}
@@ -254,6 +258,13 @@ export function Dashboard() {
         now={now}
         busy={busy}
         perform={perform}
+      />
+
+      <DonorPanel
+        wallets={wallets}
+        accounts={accounts}
+        escrows={data.escrows}
+        now={now}
       />
 
       <WalletPanel
