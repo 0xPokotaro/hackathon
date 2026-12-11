@@ -135,7 +135,13 @@ const MOCK_PREFIX = "mock.";
 function mockSecret() {
   const env = process.env.WEATHER_ORACLE_SECRET;
   if (env) return Buffer.from(env);
-  // 未設定ならプロセスごとの乱数。サーバーを再起動すると、それまでの模擬判定は検証できなくなる
+  // 本番では必須にする。プロセスごとの乱数だと、複数のインスタンスや再起動のあとで検証できない
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "模擬の判定を使うには WEATHER_ORACLE_SECRET を設定してください(.env.example を参照)。",
+    );
+  }
+  // 開発中はプロセスごとの乱数。サーバーを再起動すると、それまでの模擬判定は検証できなくなる
   store.__weatherMockSecret ??= randomBytes(32);
   return store.__weatherMockSecret;
 }
@@ -172,18 +178,42 @@ function mockDetermination(id: string, p: MockPayload): Determination {
   };
 }
 
-function parseLive(raw: unknown, fallback?: MockPayload): Determination {
-  const r = asRecord(raw);
-  const c = asRecord(r.condition);
-  const report = asRecord(r.report);
-  const outcome = asString(r.outcome);
-  const city = asString(c.city) ?? fallback?.condition.city;
-  const op = asString(c.op) ?? fallback?.condition.op;
-  const threshold = asNumber(c.threshold) ?? fallback?.condition.threshold;
-  const id = asString(r.id);
-  if (!id || !city || !findWeatherCity(city) || !op || threshold == null) {
-    throw new Error("判定の応答を読めませんでした。");
+const OPS = ["gt", "gte", "lt", "lte"] as const;
+
+/** API の応答に条件が入っていれば読む。入っていなければ null(依頼した値で補わない)。 */
+function parseCondition(v: unknown): WeatherCondition | null {
+  const c = asRecord(v);
+  const city = asString(c.city);
+  const op = asString(c.op);
+  const threshold = asNumber(c.threshold);
+  if (
+    !city ||
+    !findWeatherCity(city) ||
+    (c.metric !== undefined && c.metric !== "temp") ||
+    !OPS.includes(op as (typeof OPS)[number]) ||
+    threshold === null
+  ) {
+    return null;
   }
+  return {
+    city: city as WeatherCityId,
+    metric: "temp",
+    op: op as WeatherCondition["op"],
+    threshold,
+  };
+}
+
+/**
+ * 本物の判定 API の応答を読む。条件・対象時刻・ラベルは、API が返したものだけを使う。
+ * 返ってこなかった項目は null のままにし、検証する側で「確認できない」として扱う。
+ */
+function parseLive(raw: unknown): Determination {
+  const r = asRecord(raw);
+  const report = asRecord(r.report);
+  const c = asRecord(r.condition);
+  const id = asString(r.id);
+  if (!id) throw new Error("判定の応答を読めませんでした(id がありません)。");
+  const outcome = asString(r.outcome);
   return {
     id,
     source: "live",
@@ -192,18 +222,12 @@ function parseLive(raw: unknown, fallback?: MockPayload): Determination {
       outcome === "met" || outcome === "not_met" || outcome === "withheld"
         ? outcome
         : null,
-    condition: {
-      city: city as WeatherCityId,
-      metric: "temp",
-      op: op as WeatherCondition["op"],
-      threshold,
-    },
+    condition: parseCondition(r.condition) ?? parseCondition(report.condition),
     targetHour:
       asString(c.targetHour) ??
       asString(r.targetHour) ??
-      fallback?.targetHour ??
-      "",
-    label: asString(r.label) ?? asString(c.label) ?? fallback?.label ?? null,
+      asString(asRecord(report.condition).targetHour),
+    label: asString(r.label) ?? asString(c.label),
     reason: asString(report.reason) ?? asString(r.next),
     value: asNumber(report.value),
   };
@@ -230,7 +254,7 @@ export async function openDetermination(input: {
       body,
       auth: true,
     });
-    return parseLive(raw, { ...input, outcome: "withheld" });
+    return parseLive(raw);
   }
   const payload: MockPayload = {
     condition: input.condition,

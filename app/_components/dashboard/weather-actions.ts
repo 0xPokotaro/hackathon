@@ -7,6 +7,7 @@ import { DISASTERS, findDisaster } from "@/lib/disasters";
 import {
   type Determination,
   type DeterminationOutcome,
+  targetHourProblem,
   toTargetHour,
   WEATHER_CITIES,
   type WeatherSnapshot,
@@ -21,7 +22,7 @@ import type { ActionResult } from "./types";
 
 const OUTCOMES: DeterminationOutcome[] = ["met", "not_met", "withheld"];
 /** API の制約: 対象時刻は90日以内 */
-const MAX_TARGET_RANGE_MS = 90 * 24 * 60 * 60 * 1000;
+const MAX_FUTURE_MS = 90 * 24 * 60 * 60 * 1000;
 
 async function run<T>(
   label: string,
@@ -74,12 +75,23 @@ export async function requestDetermination(input: {
     }
     const target = Date.parse(input.targetHour);
     if (Number.isNaN(target)) throw new Error("判定する時刻が不正です。");
-    if (Math.abs(target - Date.now()) > MAX_TARGET_RANGE_MS) {
+    const targetHour = toTargetHour(target);
+    const now = Date.now();
+    // 模擬の判定はすぐに結果が決まるので、まだ来ていない時刻は判定できない。
+    // 本物の判定は、対象時刻の後の毎時処理で結果が出るので、未来の時刻も依頼できる
+    const live = hasLiveDeterminations();
+    const problem = targetHourProblem(targetHour, {
+      now,
+      maxAgeDays: disaster.supportDays,
+      allowFuture: live,
+    });
+    if (problem) throw new Error(problem);
+    if (Date.parse(targetHour) > now + MAX_FUTURE_MS) {
       throw new Error("判定する時刻は90日以内にしてください。");
     }
     return openDetermination({
       condition: disaster.weatherTrigger,
-      targetHour: toTargetHour(target),
+      targetHour,
       label: disaster.id,
       mockOutcome: input.mockOutcome,
     });
@@ -91,4 +103,13 @@ export async function fetchDetermination(
   id: string,
 ): Promise<ActionResult<Determination>> {
   return run("条件判定の確認", () => readDetermination(id));
+}
+
+/** 条件判定に本物の API を使うか(API キーの有無)。気温データの取得とは別に返す。 */
+export async function fetchOracleMode(): Promise<
+  ActionResult<{ liveDeterminations: boolean }>
+> {
+  return run("判定モードの確認", async () => ({
+    liveDeterminations: hasLiveDeterminations(),
+  }));
 }

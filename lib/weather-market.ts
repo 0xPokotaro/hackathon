@@ -75,9 +75,10 @@ export type Determination = {
   source: "live" | "mock";
   status: "open" | "resolved";
   outcome: DeterminationOutcome | null;
-  condition: WeatherCondition;
-  /** 判定する時刻(UTC の正時、ISO 8601) */
-  targetHour: string;
+  /** 判定元が返した条件。本物の API が返さなかったときは null(確認できない) */
+  condition: WeatherCondition | null;
+  /** 判定する時刻(UTC の正時、ISO 8601)。返ってこなかったときは null */
+  targetHour: string | null;
   label: string | null;
   /** 判定の理由(live は API のレポート) */
   reason: string | null;
@@ -121,4 +122,27 @@ export function compare(value: number, op: ComparisonOp, threshold: number) {
     case "lte":
       return value <= threshold;
   }
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 判定の対象時刻が、給付のきっかけとして使える範囲にあるかを確かめる。
+ * 過去 maxAgeDays 日以内で、allowFuture でなければ現在より前であること。
+ * 問題なければ null、あれば理由を返す。
+ */
+export function targetHourProblem(
+  targetHour: string | null,
+  input: { now: number; maxAgeDays: number; allowFuture: boolean },
+): string | null {
+  if (!targetHour) return "判定の対象時刻を確認できません。";
+  const t = Date.parse(targetHour);
+  if (Number.isNaN(t)) return "判定の対象時刻が不正です。";
+  if (!input.allowFuture && t > input.now) {
+    return "判定の対象時刻がまだ来ていません。";
+  }
+  if (t < input.now - input.maxAgeDays * DAY_MS) {
+    return `判定の対象時刻が古すぎます(${input.maxAgeDays}日以内の判定が必要です)。`;
+  }
+  return null;
 }

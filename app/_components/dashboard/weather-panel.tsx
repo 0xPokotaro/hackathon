@@ -15,6 +15,8 @@ import {
   describeCondition,
   findWeatherCity,
   OUTCOME_LABELS,
+  sameCondition,
+  targetHourProblem,
   toTargetHour,
   WEATHER_CITIES,
   WEATHER_MARKET_ATTRIBUTION,
@@ -23,6 +25,7 @@ import {
 } from "@/lib/weather-market";
 import type { Perform } from "./dashboard";
 import {
+  clearDeterminationId,
   getServerSnapshot,
   getSnapshot,
   setDeterminationId,
@@ -31,6 +34,7 @@ import {
 import { Badge, Panel, SmallButton } from "./ui";
 import {
   fetchDetermination,
+  fetchOracleMode,
   fetchWeather,
   requestDetermination,
 } from "./weather-actions";
@@ -42,25 +46,58 @@ export type DeterminationState =
 
 export type WeatherOracle = ReturnType<typeof useWeatherOracle>;
 
+/** 気温と判定を読み直す間隔。サーバー側のキャッシュ(10分)に合わせる */
+const RELOAD_MS = 10 * 60 * 1000;
+
+function errorMessage(label: string, error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return `${label}に失敗しました: ${message}`;
+}
+
 /** 気温データと、災害ごとの最新の条件判定を読み込む。 */
 export function useWeatherOracle() {
   const ids = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const [weather, setWeather] = useState<WeatherSnapshot | null>(null);
   const [weatherError, setWeatherError] = useState<string | null>(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
+  /** 条件判定に本物の API を使うか。確認できるまでは null */
+  const [live, setLive] = useState<boolean | null>(null);
+  const [modeError, setModeError] = useState<string | null>(null);
   const [byId, setById] = useState<Record<string, DeterminationState>>({});
   // 読み込みを始めた判定 ID(同じ ID を重ねて読まないため)
   const requested = useRef(new Set<string>());
+  // 定期的な読み直しで、結果待ちの判定だけを選ぶため
+  const byIdRef = useRef(byId);
+  byIdRef.current = byId;
 
   const loadWeather = useCallback(async () => {
     setWeatherLoading(true);
-    const res = await fetchWeather();
-    setWeatherLoading(false);
-    if (res.ok) {
-      setWeather(res.data);
-      setWeatherError(null);
-    } else {
-      setWeatherError(res.error);
+    try {
+      const res = await fetchWeather();
+      if (res.ok) {
+        setWeather(res.data);
+        setWeatherError(null);
+      } else {
+        setWeatherError(res.error);
+      }
+    } catch (error) {
+      setWeatherError(errorMessage("気温データの取得", error));
+    } finally {
+      setWeatherLoading(false);
+    }
+  }, []);
+
+  const loadMode = useCallback(async () => {
+    try {
+      const res = await fetchOracleMode();
+      if (res.ok) {
+        setLive(res.data.liveDeterminations);
+        setModeError(null);
+      } else {
+        setModeError(res.error);
+      }
+    } catch (error) {
+      setModeError(errorMessage("判定モードの確認", error));
     }
   }, []);
 
@@ -71,13 +108,16 @@ export function useWeatherOracle() {
         ? prev
         : { ...prev, [id]: { status: "loading" } },
     );
-    const res = await fetchDetermination(id);
-    setById((prev) => ({
-      ...prev,
-      [id]: res.ok
+    let next: DeterminationState;
+    try {
+      const res = await fetchDetermination(id);
+      next = res.ok
         ? { status: "ok", value: res.data }
-        : { status: "error", error: res.error },
-    }));
+        : { status: "error", error: res.error };
+    } catch (error) {
+      next = { status: "error", error: errorMessage("条件判定の確認", error) };
+    }
+    setById((prev) => ({ ...prev, [id]: next }));
   }, []);
 
   const recordDetermination = useCallback(
@@ -89,9 +129,27 @@ export function useWeatherOracle() {
     [],
   );
 
+  const forgetDetermination = useCallback((disasterId: string) => {
+    clearDeterminationId(disasterId);
+  }, []);
+
   useEffect(() => {
     loadWeather();
-  }, [loadWeather]);
+    loadMode();
+  }, [loadWeather, loadMode]);
+
+  // 気温と、結果待ち(open)の本物の判定を定期的に読み直す
+  useEffect(() => {
+    const timer = setInterval(() => {
+      loadWeather();
+      for (const [id, state] of Object.entries(byIdRef.current)) {
+        if (state.status === "ok" && state.value.status === "open") {
+          loadDetermination(id);
+        }
+      }
+    }, RELOAD_MS);
+    return () => clearInterval(timer);
+  }, [loadWeather, loadDetermination]);
 
   useEffect(() => {
     for (const id of Object.values(ids)) {
@@ -109,9 +167,13 @@ export function useWeatherOracle() {
     weather,
     weatherError,
     weatherLoading,
+    live,
+    modeError,
     loadWeather,
+    loadMode,
     loadDetermination,
     recordDetermination,
+    forgetDetermination,
     determinationFor,
   };
 }
@@ -124,7 +186,20 @@ export function metDeterminationId(
   const d = oracle.determinationFor(disaster.id);
   if (d?.state.status !== "ok") return null;
   const v = d.state.value;
-  return v.status === "resolved" && v.outcome === "met" ? v.id : null;
+  // サーバー(applyForDisaster)と同じ基準で、使える判定かを見る
+  const usable =
+    v.status === "resolved" &&
+    v.outcome === "met" &&
+    v.condition !== null &&
+    disaster.weatherTrigger !== undefined &&
+    sameCondition(v.condition, disaster.weatherTrigger) &&
+    (v.label === null || v.label === disaster.id) &&
+    targetHourProblem(v.targetHour, {
+      now: Date.now(),
+      maxAgeDays: disaster.supportDays,
+      allowFuture: false,
+    }) === null;
+  return usable ? v.id : null;
 }
 
 const OUTCOME_TONES: Record<DeterminationOutcome, "green" | "zinc" | "amber"> =
@@ -188,7 +263,7 @@ export function WeatherPanel({
               現在の気温(無料 API・参考値)
             </h3>
             <p className="text-xs text-zinc-400">
-              精算には使わない値。10分ごとに更新
+              精算には使わない値。10分ごとに自動で再取得
               {weather && `(取得 ${formatJst(weather.fetchedAt)})`}
             </p>
           </div>
@@ -260,21 +335,25 @@ export function WeatherPanel({
             <h3 className="text-xs font-semibold text-zinc-700">
               条件判定(Determinations)
             </h3>
-            {weather && (
-              <Badge tone={weather.liveDeterminations ? "blue" : "amber"}>
-                {weather.liveDeterminations
-                  ? "本物の判定 API"
-                  : "模擬判定(API キー未設定)"}
+            {oracle.live !== null && (
+              <Badge tone={oracle.live ? "blue" : "amber"}>
+                {oracle.live ? "本物の判定 API" : "模擬判定(API キー未設定)"}
               </Badge>
             )}
           </div>
+          {oracle.modeError && (
+            <div className="mt-2 flex items-center gap-2 text-xs text-red-600">
+              <span>{oracle.modeError}</span>
+              <SmallButton onClick={oracle.loadMode}>再確認</SmallButton>
+            </div>
+          )}
           <div className="mt-2 space-y-3">
             {triggers.map((d) => (
               <TriggerRow
                 key={d.id}
                 disaster={d}
                 oracle={oracle}
-                live={weather?.liveDeterminations ?? false}
+                live={oracle.live}
                 busy={busy}
                 perform={perform}
               />
@@ -306,7 +385,8 @@ function TriggerRow({
 }: {
   disaster: Disaster;
   oracle: WeatherOracle;
-  live: boolean;
+  /** 判定モードが確認できるまでは null。その間は依頼できない */
+  live: boolean | null;
   busy: string | null;
   perform: Perform;
 }) {
@@ -324,15 +404,29 @@ function TriggerRow({
     const target = targetLocal
       ? new Date(targetLocal).getTime()
       : Date.now() - 60 * 60 * 1000;
-    perform(key, "条件判定の依頼", async () => {
-      const res = await requestDetermination({
-        disasterId: disaster.id,
-        targetHour: toTargetHour(target),
-        mockOutcome,
-      });
-      if (res.ok) oracle.recordDetermination(disaster.id, res.data);
-      return res;
-    });
+    perform(
+      key,
+      "条件判定の依頼",
+      async () => {
+        const res = await requestDetermination({
+          disasterId: disaster.id,
+          targetHour: toTargetHour(target),
+          mockOutcome,
+        });
+        if (res.ok) oracle.recordDetermination(disaster.id, res.data);
+        return res;
+      },
+      {
+        // 判定はチェーンを触らないので、XRPL の読み直しは要らない
+        refreshChain: false,
+        successText: (data) => {
+          const d = data as Determination;
+          return d.status === "resolved" && d.outcome
+            ? `条件判定の結果: ${d.outcome}(${OUTCOME_LABELS[d.outcome]})`
+            : "条件判定を依頼しました。対象時刻の後の毎時処理で結果が出ます。";
+        },
+      },
+    );
   };
 
   return (
@@ -344,7 +438,11 @@ function TriggerRow({
             条件: {describeCondition(trigger)}({city?.station})
           </p>
         </div>
-        <DeterminationStatus current={current} oracle={oracle} />
+        <DeterminationStatus
+          disasterId={disaster.id}
+          current={current}
+          oracle={oracle}
+        />
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
@@ -358,7 +456,7 @@ function TriggerRow({
             className="rounded border border-zinc-300 px-1.5 py-0.5"
           />
         </label>
-        {!live && (
+        {live === false && (
           <label className="flex items-center gap-1 text-zinc-600">
             模擬の結果
             <select
@@ -378,11 +476,17 @@ function TriggerRow({
             </select>
           </label>
         )}
-        <SmallButton tone="primary" disabled={busy !== null} onClick={submit}>
+        <SmallButton
+          tone="primary"
+          disabled={busy !== null || live === null}
+          onClick={submit}
+        >
           {busy === key ? "依頼中…" : "判定を依頼"}
         </SmallButton>
         <span className="text-zinc-400">
           空欄なら直前の正時。UTC の正時に切り下げて判定する。
+          {live === false && "模擬判定では過去の時刻だけ指定できる。"}
+          {`過去${disaster.supportDays}日より前の判定は給付に使えない。`}
         </span>
       </div>
     </div>
@@ -390,9 +494,11 @@ function TriggerRow({
 }
 
 function DeterminationStatus({
+  disasterId,
   current,
   oracle,
 }: {
+  disasterId: string;
   current: ReturnType<WeatherOracle["determinationFor"]>;
   oracle: WeatherOracle;
 }) {
@@ -407,6 +513,9 @@ function DeterminationStatus({
         <span className="max-w-xs text-red-600">{state.error}</span>
         <SmallButton onClick={() => oracle.loadDetermination(id)}>
           再確認
+        </SmallButton>
+        <SmallButton onClick={() => oracle.forgetDetermination(disasterId)}>
+          消去
         </SmallButton>
       </div>
     );
@@ -432,7 +541,8 @@ function DeterminationStatus({
         )}
       </div>
       <p className="mt-1 text-zinc-500">
-        対象 {formatJst(d.targetHour)}(JST)
+        対象 {d.targetHour ? `${formatJst(d.targetHour)}(JST)` : "不明"}
+        {!d.condition && " / 条件を確認できません"}
         {d.value !== null && ` / 観測値 ${formatTemp(d.value)}℃`}
       </p>
       {d.reason && <p className="mt-0.5 text-zinc-400">{d.reason}</p>}

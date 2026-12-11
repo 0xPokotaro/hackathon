@@ -21,11 +21,19 @@ import { useWeatherOracle, WeatherPanel } from "./weather-panel";
 
 type Notice = { kind: "success" | "error"; text: string; hash?: string };
 
+export type PerformOptions = {
+  /** 終わった後にチェーンを読み直すか(既定: true)。チェーンを触らない操作では false にする */
+  refreshChain?: boolean;
+  /** 成功したときの通知文。省略すると「<label>が完了しました。」 */
+  successText?: (data: unknown) => string;
+};
+
 /** Server Action を実行し、結果の通知とチェーンの再読み込みをまとめて行う。 */
 export type Perform = (
   key: string,
   label: string,
   fn: () => Promise<ActionResult<unknown>>,
+  options?: PerformOptions,
 ) => Promise<boolean>;
 
 const EMPTY_DATA: DashboardData = {
@@ -111,7 +119,7 @@ export function Dashboard() {
     return () => clearInterval(id);
   }, []);
 
-  const perform: Perform = async (key, label, fn) => {
+  const perform: Perform = async (key, label, fn, options) => {
     setBusy(key);
     setNotice(null);
     const res = await fn();
@@ -119,14 +127,16 @@ export function Dashboard() {
     if (res.ok) {
       setNotice({
         kind: "success",
-        text: `${label}が完了しました。`,
+        text: options?.successText?.(res.data) ?? `${label}が完了しました。`,
         hash: typeof res.data === "string" ? res.data : undefined,
       });
     } else {
       setNotice({ kind: "error", text: res.error });
     }
-    await refresh();
-    setTimeout(refresh, FOLLOW_UP_REFRESH_MS);
+    if (options?.refreshChain !== false) {
+      await refresh();
+      setTimeout(refresh, FOLLOW_UP_REFRESH_MS);
+    }
     return res.ok;
   };
 
