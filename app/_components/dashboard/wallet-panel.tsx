@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { TESTNET_EXPLORER_URL } from "@/lib/xrpl/client";
+import { TESTNET_EXPLORER_URL } from "@/lib/xrpl/constants";
 import { TOKEN_CODE } from "@/lib/xrpl/token";
 import { createWallet, issueToken, setTrustLine } from "./actions";
 import type { Perform } from "./dashboard";
@@ -139,6 +139,8 @@ function WalletRow({
   perform: Perform;
 }) {
   const [showSeed, setShowSeed] = useState(false);
+  // seed はブラウザにしか無いので、削除は2段階で確認する
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const isIssuer = wallet.role === "issuer";
   const hasLine = account?.token != null;
   const key = (name: string) => `${name}-${wallet.address}`;
@@ -243,12 +245,28 @@ function WalletRow({
                 : `+${formatAmount(ISSUE_AMOUNT)} 発行`}
             </SmallButton>
           )}
-          <SmallButton
-            tone="danger"
-            onClick={() => removeWallet(wallet.address)}
-          >
-            削除
-          </SmallButton>
+          {confirmDelete ? (
+            <>
+              <SmallButton
+                tone="danger"
+                disabled={busy !== null}
+                onClick={() => removeWallet(wallet.address)}
+              >
+                seed ごと削除
+              </SmallButton>
+              <SmallButton onClick={() => setConfirmDelete(false)}>
+                やめる
+              </SmallButton>
+            </>
+          ) : (
+            <SmallButton
+              tone="danger"
+              disabled={busy !== null}
+              onClick={() => setConfirmDelete(true)}
+            >
+              削除
+            </SmallButton>
+          )}
         </div>
       </td>
     </tr>

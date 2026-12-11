@@ -1,7 +1,5 @@
 import { Client } from "xrpl";
-
-export const TESTNET_URL = "wss://s.altnet.rippletest.net:51233";
-export const TESTNET_EXPLORER_URL = "https://testnet.xrpl.org";
+import { TESTNET_URL } from "./constants";
 
 /** Testnet に接続して fn を実行し、終わったら必ず切断する。 */
 export async function withTestnetClient<T>(

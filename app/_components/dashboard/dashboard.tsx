@@ -13,7 +13,7 @@ import { fetchDashboard } from "./actions";
 import { EscrowPanel, escrowStatus } from "./escrow-panel";
 import { KycPanel } from "./kyc-panel";
 import { SetupPanel } from "./setup-panel";
-import type { ActionResult, DashboardData } from "./types";
+import type { ActionResult, DashboardData, StoredWallet } from "./types";
 import { formatAmount, StatCard, TxLink } from "./ui";
 import { WalletPanel } from "./wallet-panel";
 import { getServerSnapshot, getSnapshot, subscribe } from "./wallet-storage";
@@ -33,6 +33,25 @@ const EMPTY_DATA: DashboardData = {
   credentials: [],
 };
 const AUTO_REFRESH_MS = 20_000;
+/**
+ * 操作の後にもう一度読み直すまでの時間。Testnet の接続先は複数ノードに振り分けられ、
+ * 新しく繋いだノードが直前のレジャーにまだ追いついていないことがあるため。
+ */
+const FOLLOW_UP_REFRESH_MS = 5_000;
+
+/** チェーンから読む対象をウォレット一覧から決める。 */
+function buildQuery(wallets: StoredWallet[]) {
+  return {
+    addresses: wallets.map((w) => w.address),
+    issuer: wallets.find((w) => w.role === "issuer")?.address ?? null,
+    escrowOwners: wallets
+      .filter((w) => w.role === "donor" || w.role === "beneficiary")
+      .map((w) => w.address),
+    credentialSubjects: wallets
+      .filter((w) => w.role === "beneficiary")
+      .map((w) => w.address),
+  };
+}
 
 export function Dashboard() {
   const wallets = useSyncExternalStore(
@@ -49,43 +68,36 @@ export function Dashboard() {
   const issuer = wallets.find((w) => w.role === "issuer") ?? null;
   const kycIssuer = wallets.find((w) => w.role === "kyc") ?? null;
   const municipality = wallets.find((w) => w.role === "municipality") ?? null;
-  const addresses = wallets.map((w) => w.address).join(",");
-  const escrowOwners = wallets
-    .filter((w) => w.role === "donor" || w.role === "beneficiary")
-    .map((w) => w.address)
-    .join(",");
-  const credentialSubjects = wallets
-    .filter((w) => w.role === "beneficiary")
-    .map((w) => w.address)
-    .join(",");
-  const issuerAddress = issuer?.address ?? null;
+  // 読む対象が変わったときだけ読み直すためのキー
+  const queryKey = JSON.stringify(buildQuery(wallets));
 
   // 遅れて返ってきた古い読み込み結果で、新しい結果を上書きしないための連番
   const requestId = useRef(0);
 
+  // 読む対象は呼ばれた時点のストアから取る。操作の直後(ウォレット追加の直後など)に
+  // 呼ばれても、古いウォレット一覧で読み直すことがない
   const refresh = useCallback(async () => {
     const id = ++requestId.current;
-    if (!addresses) {
+    const query = buildQuery(getSnapshot());
+    if (query.addresses.length === 0) {
+      setLoading(false);
       setData(EMPTY_DATA);
       return;
     }
     setLoading(true);
-    const res = await fetchDashboard({
-      addresses: addresses.split(","),
-      issuer: issuerAddress,
-      escrowOwners: escrowOwners ? escrowOwners.split(",") : [],
-      credentialSubjects: credentialSubjects
-        ? credentialSubjects.split(",")
-        : [],
-    });
+    const res = await fetchDashboard(query);
     if (id !== requestId.current) return;
     setLoading(false);
     if (res.ok) setData(res.data);
     else setNotice({ kind: "error", text: res.error });
-  }, [addresses, issuerAddress, escrowOwners, credentialSubjects]);
+  }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 読む対象(queryKey)が変わったら読み直す
   useEffect(() => {
     refresh();
+  }, [queryKey, refresh]);
+
+  useEffect(() => {
     const id = setInterval(refresh, AUTO_REFRESH_MS);
     return () => clearInterval(id);
   }, [refresh]);
@@ -112,6 +124,7 @@ export function Dashboard() {
       setNotice({ kind: "error", text: res.error });
     }
     await refresh();
+    setTimeout(refresh, FOLLOW_UP_REFRESH_MS);
     return res.ok;
   };
 

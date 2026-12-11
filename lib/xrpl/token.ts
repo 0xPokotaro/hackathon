@@ -1,11 +1,15 @@
-import { convertStringToHex } from "xrpl";
-
 /**
  * デモ用に自前で発行する RLUSD 相当のテストトークン。
- * 3文字を超える通貨コードは 40 桁の 16 進で表す必要がある。
+ * クライアントコンポーネントからも読むので、xrpl パッケージは import しない。
  */
 export const TOKEN_CODE = "RLUSD";
-export const TOKEN_CURRENCY_HEX = convertStringToHex(TOKEN_CODE)
+
+/** 3文字を超える通貨コードは 40 桁の 16 進で表す。 */
+export const TOKEN_CURRENCY_HEX = Array.from(
+  new TextEncoder().encode(TOKEN_CODE),
+  (b) => b.toString(16).padStart(2, "0"),
+)
+  .join("")
   .padEnd(40, "0")
   .toUpperCase();
 

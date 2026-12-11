@@ -20,6 +20,7 @@ import {
   type CredentialInfo,
   checkEligibility,
   disasterCredential,
+  isCredentialValid,
   KYC_CREDENTIAL,
   KYC_VALID_DAYS,
 } from "@/lib/credentials";
@@ -183,13 +184,23 @@ export async function createEscrow(input: {
   finishAfterSec: number;
   cancelAfterSec: number;
   disasterId: string;
-  kycIssuer: string | null;
-  municipality: string | null;
+  /** 寄付者が信頼する KYC 機関と自治体。Escrow の Memo に記録し、給付時もこれで判定する。 */
+  kycIssuer: string;
+  municipality: string;
 }): Promise<ActionResult<string>> {
   return run("Escrow の作成", async () => {
     const value = Number(input.value);
     if (!Number.isFinite(value) || value <= 0) {
       throw new Error("金額は 0 より大きい数で指定してください。");
+    }
+    if (
+      !Number.isFinite(input.finishAfterSec) ||
+      !Number.isFinite(input.cancelAfterSec)
+    ) {
+      throw new Error("受取開始と期限は秒数で指定してください。");
+    }
+    if (!findDisaster(input.disasterId)) {
+      throw new Error("災害が見つかりません。");
     }
     // 送信からレジャー確定まで数秒かかるので、受取開始は最低 15 秒後にする
     const finishAfterSec = Math.max(input.finishAfterSec, 15);
@@ -212,12 +223,18 @@ export async function createEscrow(input: {
         Amount: tokenAmount(input.issuer, input.value),
         FinishAfter: now + finishAfterSec,
         CancelAfter: now + input.cancelAfterSec,
-        // どの災害の配分かをオンチェーンに残す
+        // どの災害の配分で、どの発行者の資格を求めるかをオンチェーンに残す
         Memos: [
           {
             Memo: {
-              MemoType: toHex(DISASTER_MEMO_TYPE),
-              MemoData: toHex(input.disasterId),
+              MemoType: toHex(POLICY_MEMO_TYPE),
+              MemoData: toHex(
+                JSON.stringify({
+                  disaster: input.disasterId,
+                  kyc: input.kycIssuer,
+                  municipality: input.municipality,
+                } satisfies PolicyMemo),
+              ),
             },
           },
         ],
@@ -226,24 +243,29 @@ export async function createEscrow(input: {
   });
 }
 
-/** 受取可能になった Escrow を受益者へ給付する。給付の直前にも受給資格を確かめる。 */
+/**
+ * 受取可能になった Escrow を受益者へ給付する。
+ * 給付の直前に、受益者と給付条件(災害・KYC 機関・自治体)をチェーン上の Escrow から読み直し、
+ * 受給資格がまだ有効かを確かめる。呼び出し側から条件は受け取らない。
+ */
 export async function finishEscrow(input: {
   seed: string;
   owner: string;
   sequence: number;
-  destination: string;
-  disasterId: string | null;
-  kycIssuer: string | null;
-  municipality: string | null;
 }): Promise<ActionResult<string>> {
   return run("給付", () =>
     withTestnetClient(async (client) => {
-      if (input.disasterId) {
+      const { destination, policy } = await readEscrowFromLedger(
+        client,
+        input.owner,
+        input.sequence,
+      );
+      if (policy) {
         await requireEligible(client, {
-          subject: input.destination,
-          kycIssuer: input.kycIssuer,
-          municipality: input.municipality,
-          disasterId: input.disasterId,
+          subject: destination,
+          kycIssuer: policy.kycIssuer,
+          municipality: policy.municipality,
+          disasterId: policy.disasterId,
         });
       }
       const wallet = Wallet.fromSeed(input.seed);
@@ -301,8 +323,10 @@ async function getAccountState(
           LedgerEntry.AccountRootFlags.lsfAllowTrustLineLocking) !==
         0,
     };
-  } catch {
-    // Testnet のリセットなどでアカウントが消えている場合
+  } catch (error) {
+    // アカウントが無いとき(Testnet のリセットなど)だけ「存在しない」とする。
+    // 通信エラーなどは上に投げ、古い表示を残す
+    if (rippledErrorCode(error) !== "actNotFound") throw error;
     return {
       address,
       exists: false,
@@ -400,7 +424,7 @@ async function getEscrows(
       destination: String(j.Destination),
       value,
       currency,
-      disasterId: readDisasterMemo(j.Memos),
+      ...policyFields(readEscrowPolicy(j.Memos)),
       finishAfter:
         typeof j.FinishAfter === "number"
           ? rippleTimeToUnixTime(j.FinishAfter)
@@ -459,27 +483,96 @@ export async function fetchDashboard(input: {
 // KYC と災害ごとの受給資格(Credential)
 // ---------------------------------------------------------------------------
 
-const DISASTER_MEMO_TYPE = "disaster";
+/** EscrowCreate の Memo。旧形式は災害 ID だけを入れていた。 */
+const POLICY_MEMO_TYPE = "relief-policy";
+const LEGACY_DISASTER_MEMO_TYPE = "disaster";
 const DAY_SEC = 86400;
+
+type PolicyMemo = { disaster: string; kyc: string; municipality: string };
+
+/** Escrow の給付条件。発行者が分からない旧形式の Memo では null の項目がある。 */
+type EscrowPolicy = {
+  disasterId: string;
+  kycIssuer: string | null;
+  municipality: string | null;
+};
+
+function rippledErrorCode(error: unknown): string | undefined {
+  const data = (error as { data?: { error?: unknown } } | null)?.data;
+  return typeof data?.error === "string" ? data.error : undefined;
+}
 
 function toHex(text: string) {
   return convertStringToHex(text).toUpperCase();
 }
 
-function readDisasterMemo(memos: unknown): string | null {
+function readEscrowPolicy(memos: unknown): EscrowPolicy | null {
   if (!Array.isArray(memos)) return null;
   for (const m of memos) {
     const memo = (m as { Memo?: { MemoType?: string; MemoData?: string } })
       .Memo;
-    if (
-      memo?.MemoType &&
-      memo.MemoData &&
-      convertHexToString(memo.MemoType) === DISASTER_MEMO_TYPE
-    ) {
-      return convertHexToString(memo.MemoData);
+    if (!memo?.MemoType || !memo.MemoData) continue;
+    const type = convertHexToString(memo.MemoType);
+    const data = convertHexToString(memo.MemoData);
+    if (type === LEGACY_DISASTER_MEMO_TYPE) {
+      return { disasterId: data, kycIssuer: null, municipality: null };
+    }
+    if (type === POLICY_MEMO_TYPE) {
+      try {
+        const p = JSON.parse(data) as Partial<PolicyMemo>;
+        if (typeof p.disaster === "string") {
+          return {
+            disasterId: p.disaster,
+            kycIssuer: typeof p.kyc === "string" ? p.kyc : null,
+            municipality:
+              typeof p.municipality === "string" ? p.municipality : null,
+          };
+        }
+      } catch {
+        // 読めない Memo は条件なしとして扱う
+      }
     }
   }
   return null;
+}
+
+function policyFields(policy: EscrowPolicy | null) {
+  return {
+    disasterId: policy?.disasterId ?? null,
+    kycIssuer: policy?.kycIssuer ?? null,
+    municipality: policy?.municipality ?? null,
+  };
+}
+
+/** Escrow の受け取り先と給付条件を、レジャー上の Escrow と作成トランザクションから読む。 */
+async function readEscrowFromLedger(
+  client: Client,
+  owner: string,
+  sequence: number,
+) {
+  let escrow: LedgerEntry.Escrow;
+  try {
+    const res = await client.request({
+      command: "ledger_entry",
+      escrow: { owner, seq: sequence },
+      ledger_index: "validated",
+    });
+    escrow = res.result.node as LedgerEntry.Escrow;
+  } catch (error) {
+    if (rippledErrorCode(error) === "entryNotFound") {
+      throw new Error(
+        "対象の Escrow が見つかりません(処理済みの可能性があります)。",
+      );
+    }
+    throw error;
+  }
+  // Escrow は作成後に変更されないので、PreviousTxnID が作成トランザクションになる
+  const tx = await client.request({
+    command: "tx",
+    transaction: escrow.PreviousTxnID,
+  });
+  const memos = (tx.result.tx_json as { Memos?: unknown }).Memos;
+  return { destination: escrow.Destination, policy: readEscrowPolicy(memos) };
 }
 
 /** 模擬 ID のハッシュ。チェーンにはこれだけを載せ、ID の中身は載せない。 */
@@ -488,6 +581,7 @@ function identityDigest(identity: MockIdentity) {
     identity.residentId,
     identity.name,
     identity.birthDate,
+    identity.area,
     identity.address,
   ]);
   return `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
@@ -555,6 +649,22 @@ async function issueCredential(
     uri: string;
   },
 ) {
+  // 同じ資格がすでにある場合: 有効なら重複としてエラー。
+  // 期限切れ・未受け入れ(前回の受け入れが失敗した等)なら、消してから作り直す
+  const existing = (await getCredentials(client, input.subject.address)).find(
+    (c) => c.issuer === input.issuer.address && c.type === input.type,
+  );
+  if (existing && isCredentialValid(existing, Date.now())) {
+    throw new Error("同じ資格がすでにあり、有効です。");
+  }
+  if (existing) {
+    await submitTx(client, input.issuer, {
+      TransactionType: "CredentialDelete",
+      Account: input.issuer.address,
+      Subject: input.subject.address,
+      CredentialType: toHex(input.type),
+    });
+  }
   const now = unixTimeToRippleTime(Date.now());
   await submitTx(client, input.issuer, {
     TransactionType: "CredentialCreate",
@@ -605,6 +715,10 @@ export async function applyForDisaster(input: {
   return run("災害への申請", async () => {
     const disaster = findDisaster(input.disasterId);
     if (!disaster) throw new Error("災害が見つかりません。");
+    // エリアは住所から確かめる(エリア欄だけ書き換えた申請を防ぐ。ハッシュにもエリアを含めている)
+    if (!input.identity.address.startsWith(`架空市${input.identity.area}`)) {
+      throw new Error("住所とエリアが一致しません。");
+    }
     const severity = disaster.affectedAreas[input.identity.area];
     if (!severity) {
       throw new Error(`${input.identity.area}は${disaster.name}の対象外です。`);

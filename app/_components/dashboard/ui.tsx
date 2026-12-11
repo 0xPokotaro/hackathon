@@ -1,7 +1,7 @@
 "use client";
 
 import { type ReactNode, useState } from "react";
-import { TESTNET_EXPLORER_URL } from "@/lib/xrpl/client";
+import { TESTNET_EXPLORER_URL } from "@/lib/xrpl/constants";
 
 export function Panel({
   title,

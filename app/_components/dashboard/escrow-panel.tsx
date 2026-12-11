@@ -1,11 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import {
-  type CredentialInfo,
-  checkEligibility,
-  type Eligibility,
-} from "@/lib/credentials";
+import { type CredentialInfo, checkEligibility } from "@/lib/credentials";
 import { DISASTERS, findDisaster, SEVERITY_LABELS } from "@/lib/disasters";
 import { TOKEN_CODE } from "@/lib/xrpl/token";
 import { cancelEscrow, createEscrow, finishEscrow } from "./actions";
@@ -36,6 +32,9 @@ export function escrowStatus(e: EscrowRecord, now: number): EscrowStatus {
   if (e.finishAfter !== null && now < e.finishAfter) return "pending";
   return "claimable";
 }
+
+/** レジャーの確定時刻の遅れを見込んだ余裕 */
+const LEDGER_MARGIN_MS = 10_000;
 
 const FINISH_OPTIONS = [
   { label: "すぐ(15秒後)", sec: 15 },
@@ -127,7 +126,9 @@ export function EscrowPanel({
 
   const submit = () => {
     const donorWallet = byAddress.get(donorAddress);
-    if (!donorWallet || !issuer || problem) return;
+    if (!donorWallet || !issuer || !kycIssuer || !municipality || problem) {
+      return;
+    }
     perform("create-escrow", "Escrow の作成", () =>
       createEscrow({
         donorSeed: donorWallet.seed,
@@ -137,8 +138,8 @@ export function EscrowPanel({
         finishAfterSec: finishSec,
         cancelAfterSec: cancelSec,
         disasterId,
-        kycIssuer: kycIssuer?.address ?? null,
-        municipality: municipality?.address ?? null,
+        kycIssuer: kycIssuer.address,
+        municipality: municipality.address,
       }),
     );
   };
@@ -276,9 +277,7 @@ export function EscrowPanel({
                   escrow={e}
                   now={now}
                   byAddress={byAddress}
-                  eligibility={eligibility}
-                  kycIssuer={kycIssuer?.address ?? null}
-                  municipality={municipality?.address ?? null}
+                  credentials={credentials}
                   busy={busy}
                   perform={perform}
                 />
@@ -313,27 +312,37 @@ function EscrowRow({
   escrow: e,
   now,
   byAddress,
-  eligibility,
-  kycIssuer,
-  municipality,
+  credentials,
   busy,
   perform,
 }: {
   escrow: EscrowRecord;
   now: number;
   byAddress: Map<string, StoredWallet>;
-  eligibility: (subject: string, disasterId: string) => Eligibility;
-  kycIssuer: string | null;
-  municipality: string | null;
+  credentials: CredentialInfo[];
   busy: string | null;
   perform: Perform;
 }) {
   const status = escrowStatus(e, now);
   const disaster = e.disasterId ? findDisaster(e.disasterId) : undefined;
-  // 災害に紐づく Escrow は、給付の時点でも受給資格が有効でなければならない
+  // 災害に紐づく Escrow は、給付の時点でも受給資格が有効でなければならない。
+  // 判定に使う発行者は、今のウォレット一覧ではなく Escrow の Memo に記録したもの
   const finishCheck = e.disasterId
-    ? eligibility(e.destination, e.disasterId)
+    ? checkEligibility({
+        credentials,
+        subject: e.destination,
+        kycIssuer: e.kycIssuer,
+        municipality: e.municipality,
+        disasterId: e.disasterId,
+        now,
+      })
     : null;
+  // XRPL は直前のレジャーの確定時刻で判定するので、ブラウザの時計より少し遅れる。
+  // 時刻ちょうどに押すと失敗するため、少し待ってからボタンを出す
+  const finishReady =
+    e.finishAfter === null || now >= e.finishAfter + LEDGER_MARGIN_MS;
+  const cancelReady =
+    e.cancelAfter !== null && now >= e.cancelAfter + LEDGER_MARGIN_MS;
   const key = (name: string) => `${name}-${e.owner}-${e.sequence}`;
   const ownerSeed = byAddress.get(e.owner)?.seed;
   const destinationSeed = byAddress.get(e.destination)?.seed;
@@ -378,28 +387,31 @@ function EscrowRow({
             資格なし
           </span>
         )}
-        {status === "claimable" && finishSeed && finishCheck?.ok !== false && (
-          <SmallButton
-            tone="primary"
-            disabled={busy !== null}
-            onClick={() =>
-              perform(key("finish"), "給付", () =>
-                finishEscrow({
-                  seed: finishSeed,
-                  owner: e.owner,
-                  sequence: e.sequence,
-                  destination: e.destination,
-                  disasterId: e.disasterId,
-                  kycIssuer,
-                  municipality,
-                }),
-              )
-            }
-          >
-            {busy === key("finish") ? "給付中…" : "給付する"}
-          </SmallButton>
+        {((status === "claimable" && !finishReady) ||
+          (status === "expired" && !cancelReady)) && (
+          <span className="text-xs text-zinc-400">まもなく操作できます</span>
         )}
-        {status === "expired" && cancelSeed && (
+        {status === "claimable" &&
+          finishReady &&
+          finishSeed &&
+          finishCheck?.ok !== false && (
+            <SmallButton
+              tone="primary"
+              disabled={busy !== null}
+              onClick={() =>
+                perform(key("finish"), "給付", () =>
+                  finishEscrow({
+                    seed: finishSeed,
+                    owner: e.owner,
+                    sequence: e.sequence,
+                  }),
+                )
+              }
+            >
+              {busy === key("finish") ? "給付中…" : "給付する"}
+            </SmallButton>
+          )}
+        {status === "expired" && cancelReady && cancelSeed && (
           <SmallButton
             tone="danger"
             disabled={busy !== null}

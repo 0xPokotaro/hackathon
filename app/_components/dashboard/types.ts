@@ -50,8 +50,10 @@ export type EscrowRecord = {
   destination: string;
   value: string;
   currency: string;
-  /** EscrowCreate の Memo に記録した災害 ID */
+  /** EscrowCreate の Memo に記録した給付条件(災害 ID と、寄付者が信頼する発行者) */
   disasterId: string | null;
+  kycIssuer: string | null;
+  municipality: string | null;
   /** UNIX ミリ秒 */
   finishAfter: number | null;
   cancelAfter: number | null;

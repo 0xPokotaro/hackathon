@@ -184,7 +184,11 @@ function BeneficiaryRow({
               );
             }}
           >
-            {busy === key("kyc") ? "発行中…" : "KYC を発行"}
+            {busy === key("kyc")
+              ? "発行中…"
+              : kyc
+                ? "KYC を再発行(期限切れ・未受け入れ)"
+                : "KYC を発行"}
           </SmallButton>
         )}
       </td>
@@ -293,7 +297,7 @@ function DisasterCell({
       {busy === key
         ? "申請中…"
         : kycValid
-          ? `申請する(${SEVERITY_LABELS[severity]})`
+          ? `${held ? "再申請する" : "申請する"}(${SEVERITY_LABELS[severity]})`
           : "KYC が必要"}
     </SmallButton>
   );
