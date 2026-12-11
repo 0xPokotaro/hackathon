@@ -24,8 +24,15 @@ import {
   KYC_CREDENTIAL,
   KYC_VALID_DAYS,
 } from "@/lib/credentials";
-import { findDisaster } from "@/lib/disasters";
+import { type Disaster, findDisaster } from "@/lib/disasters";
 import type { MockIdentity } from "@/lib/mock-identity";
+import {
+  describeCondition,
+  OUTCOME_LABELS,
+  sameCondition,
+  targetHourProblem,
+} from "@/lib/weather-market";
+import { readDetermination } from "@/lib/weather-market-server";
 import { withTestnetClient } from "@/lib/xrpl/client";
 import { submitTx } from "@/lib/xrpl/submit";
 import {
@@ -702,6 +709,47 @@ export async function issueKyc(input: {
 }
 
 /**
+ * 気象条件の判定が「条件を満たした」で確定していることを、判定元に問い合わせて確かめる。
+ * 条件・対象時刻・ラベルは判定元が返した値で照合し、確認できない項目があれば通さない。
+ * 1回の熱波を1件の判定で表すので、同じ判定 ID を同じ災害の受益者全員で使うのは想定どおり。
+ */
+async function requireWeatherTriggerMet(
+  disaster: Disaster,
+  determinationId: string | undefined,
+) {
+  const trigger = disaster.weatherTrigger;
+  if (!trigger) return;
+  const label = describeCondition(trigger);
+  if (!determinationId) {
+    throw new Error(`気象条件(${label})の判定がまだありません。`);
+  }
+  const det = await readDetermination(determinationId);
+  if (!det.condition) {
+    throw new Error("判定元が条件を返さなかったため、確認できません。");
+  }
+  if (!sameCondition(det.condition, trigger)) {
+    throw new Error("判定の条件が災害の条件と一致しません。");
+  }
+  if (det.label !== null && det.label !== disaster.id) {
+    throw new Error("別の災害のために依頼された判定です。");
+  }
+  if (det.status !== "resolved" || det.outcome === null) {
+    throw new Error(`気象条件(${label})の判定がまだ出ていません。`);
+  }
+  const problem = targetHourProblem(det.targetHour, {
+    now: Date.now(),
+    maxAgeDays: disaster.supportDays,
+    allowFuture: false,
+  });
+  if (problem) throw new Error(problem);
+  if (det.outcome !== "met") {
+    throw new Error(
+      `気象条件(${label})の判定が「${OUTCOME_LABELS[det.outcome]}」のため、受給資格を出せません。`,
+    );
+  }
+}
+
+/**
  * 災害への申請。自治体が、KYC 済みであることと住所が被災エリアにあることを確かめ、
  * 被害区分つきの受給資格を発行する。
  */
@@ -711,10 +759,13 @@ export async function applyForDisaster(input: {
   kycIssuer: string;
   disasterId: string;
   identity: MockIdentity;
+  /** 気象条件のある災害では、条件を満たした Weather Data Market の判定 ID が必要 */
+  determinationId?: string;
 }): Promise<ActionResult<string>> {
   return run("災害への申請", async () => {
     const disaster = findDisaster(input.disasterId);
     if (!disaster) throw new Error("災害が見つかりません。");
+    await requireWeatherTriggerMet(disaster, input.determinationId);
     // エリアは住所から確かめる(エリア欄だけ書き換えた申請を防ぐ。ハッシュにもエリアを含めている)
     if (!input.identity.address.startsWith(`架空市${input.identity.area}`)) {
       throw new Error("住所とエリアが一致しません。");

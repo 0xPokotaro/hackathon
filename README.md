@@ -42,6 +42,8 @@
 |---|---|---|
 | Weather Data Market(wellbian) | 熱波シナリオの気温データ。条件判定の結果を給付のきっかけにする | [docs/weather-data-market.md](docs/weather-data-market.md) |
 
+Weather Data Market の条件判定を本物で使う場合は、`.env.example` を `.env.local` にコピーして `WEATHER_MARKET_API_KEY` を設定する。未設定なら模擬の判定で動く。
+
 ## 参考リンク
 
 - ハッカソン:[Luma](https://luma.com/l55q8bdw) / [Blockchain Kaigi 2026](https://www.blockchainkyoto.org/en/bck26)

@@ -17,14 +17,23 @@ import type { ActionResult, DashboardData, StoredWallet } from "./types";
 import { formatAmount, StatCard, TxLink } from "./ui";
 import { WalletPanel } from "./wallet-panel";
 import { getServerSnapshot, getSnapshot, subscribe } from "./wallet-storage";
+import { useWeatherOracle, WeatherPanel } from "./weather-panel";
 
 type Notice = { kind: "success" | "error"; text: string; hash?: string };
+
+export type PerformOptions = {
+  /** 終わった後にチェーンを読み直すか(既定: true)。チェーンを触らない操作では false にする */
+  refreshChain?: boolean;
+  /** 成功したときの通知文。省略すると「<label>が完了しました。」 */
+  successText?: (data: unknown) => string;
+};
 
 /** Server Action を実行し、結果の通知とチェーンの再読み込みをまとめて行う。 */
 export type Perform = (
   key: string,
   label: string,
   fn: () => Promise<ActionResult<unknown>>,
+  options?: PerformOptions,
 ) => Promise<boolean>;
 
 const EMPTY_DATA: DashboardData = {
@@ -64,6 +73,7 @@ export function Dashboard() {
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [now, setNow] = useState(0);
+  const oracle = useWeatherOracle();
 
   const issuer = wallets.find((w) => w.role === "issuer") ?? null;
   const kycIssuer = wallets.find((w) => w.role === "kyc") ?? null;
@@ -109,7 +119,7 @@ export function Dashboard() {
     return () => clearInterval(id);
   }, []);
 
-  const perform: Perform = async (key, label, fn) => {
+  const perform: Perform = async (key, label, fn, options) => {
     setBusy(key);
     setNotice(null);
     const res = await fn();
@@ -117,14 +127,16 @@ export function Dashboard() {
     if (res.ok) {
       setNotice({
         kind: "success",
-        text: `${label}が完了しました。`,
+        text: options?.successText?.(res.data) ?? `${label}が完了しました。`,
         hash: typeof res.data === "string" ? res.data : undefined,
       });
     } else {
       setNotice({ kind: "error", text: res.error });
     }
-    await refresh();
-    setTimeout(refresh, FOLLOW_UP_REFRESH_MS);
+    if (options?.refreshChain !== false) {
+      await refresh();
+      setTimeout(refresh, FOLLOW_UP_REFRESH_MS);
+    }
     return res.ok;
   };
 
@@ -218,11 +230,14 @@ export function Dashboard() {
         perform={perform}
       />
 
+      <WeatherPanel oracle={oracle} busy={busy} perform={perform} />
+
       <KycPanel
         wallets={wallets}
         credentials={data.credentials}
         kycIssuer={kycIssuer}
         municipality={municipality}
+        oracle={oracle}
         now={now}
         busy={busy}
         perform={perform}

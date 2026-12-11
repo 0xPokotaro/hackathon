@@ -13,6 +13,7 @@ import type { Perform } from "./dashboard";
 import type { StoredWallet } from "./types";
 import { Address, Badge, Panel, SmallButton } from "./ui";
 import { setIdentity } from "./wallet-storage";
+import { metDeterminationId, type WeatherOracle } from "./weather-panel";
 
 /**
  * 受益者の本人確認(KYC)と、災害ごとの受給資格を管理する。
@@ -23,6 +24,7 @@ export function KycPanel({
   credentials,
   kycIssuer,
   municipality,
+  oracle,
   now,
   busy,
   perform,
@@ -31,6 +33,7 @@ export function KycPanel({
   credentials: CredentialInfo[];
   kycIssuer: StoredWallet | null;
   municipality: StoredWallet | null;
+  oracle: WeatherOracle;
   now: number;
   busy: string | null;
   perform: Perform;
@@ -79,6 +82,7 @@ export function KycPanel({
                   )}
                   kycIssuer={kycIssuer}
                   municipality={municipality}
+                  oracle={oracle}
                   now={now}
                   busy={busy}
                   perform={perform}
@@ -97,6 +101,7 @@ function BeneficiaryRow({
   credentials,
   kycIssuer,
   municipality,
+  oracle,
   now,
   busy,
   perform,
@@ -105,6 +110,7 @@ function BeneficiaryRow({
   credentials: CredentialInfo[];
   kycIssuer: StoredWallet | null;
   municipality: StoredWallet | null;
+  oracle: WeatherOracle;
   now: number;
   busy: string | null;
   perform: Perform;
@@ -201,6 +207,7 @@ function BeneficiaryRow({
             kycIssuer={kycIssuer}
             kycValid={kycValid}
             municipality={municipality}
+            oracle={oracle}
             now={now}
             busy={busy}
             perform={perform}
@@ -218,6 +225,7 @@ function DisasterCell({
   kycIssuer,
   kycValid,
   municipality,
+  oracle,
   now,
   busy,
   perform,
@@ -228,6 +236,7 @@ function DisasterCell({
   kycIssuer: StoredWallet | null;
   kycValid: boolean;
   municipality: StoredWallet | null;
+  oracle: WeatherOracle;
   now: number;
   busy: string | null;
   perform: Perform;
@@ -277,10 +286,19 @@ function DisasterCell({
   if (!severity) {
     return <Badge tone="zinc">対象外({identity.area})</Badge>;
   }
+  // 気象条件のある災害は、条件判定が「条件を満たした」になるまで申請できない
+  const determinationId = metDeterminationId(oracle, disaster);
+  const waitingForWeather = disaster.weatherTrigger && !determinationId;
 
   return (
     <SmallButton
-      disabled={busy !== null || !kycValid || !municipality || !kycIssuer}
+      disabled={
+        busy !== null ||
+        !kycValid ||
+        !municipality ||
+        !kycIssuer ||
+        Boolean(waitingForWeather)
+      }
       onClick={() => {
         if (!municipality || !kycIssuer) return;
         perform(key, `${disaster.name}への申請`, () =>
@@ -290,15 +308,18 @@ function DisasterCell({
             kycIssuer: kycIssuer.address,
             disasterId: disaster.id,
             identity,
+            determinationId: determinationId ?? undefined,
           }),
         );
       }}
     >
       {busy === key
         ? "申請中…"
-        : kycValid
-          ? `${held ? "再申請する" : "申請する"}(${SEVERITY_LABELS[severity]})`
-          : "KYC が必要"}
+        : !kycValid
+          ? "KYC が必要"
+          : waitingForWeather
+            ? "気温の判定待ち"
+            : `${held ? "再申請する" : "申請する"}(${SEVERITY_LABELS[severity]})`}
     </SmallButton>
   );
 }

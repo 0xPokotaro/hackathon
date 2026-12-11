@@ -9,7 +9,8 @@ type ActorId =
   | "escrow"
   | "beneficiary"
   | "municipality"
-  | "kyc";
+  | "kyc"
+  | "oracle";
 
 type Actor = {
   name: string;
@@ -71,6 +72,14 @@ const ACTORS: Record<ActorId, Actor> = {
     dot: "bg-teal-500",
     chip: "bg-teal-50 text-teal-700 ring-teal-200",
   },
+  oracle: {
+    name: "気温オラクル",
+    role: "Weather Data Market。熱波の気温条件を判定する(熱波の災害のみ)",
+    color: "#ea580c",
+    tint: "#fff7ed",
+    dot: "bg-orange-500",
+    chip: "bg-orange-50 text-orange-700 ring-orange-200",
+  },
 };
 
 /** 図の列の並び。矢印の交差が少なくなる順にしている。 */
@@ -79,8 +88,9 @@ const COLUMNS: ActorId[] = [
   "donor",
   "escrow",
   "beneficiary",
-  "municipality",
   "kyc",
+  "municipality",
+  "oracle",
 ];
 
 /** 登場人物の一覧(Escrow は人ではないので除く) */
@@ -89,6 +99,7 @@ const PEOPLE: ActorId[] = [
   "donor",
   "kyc",
   "municipality",
+  "oracle",
   "beneficiary",
 ];
 
@@ -122,9 +133,17 @@ const MESSAGES: Message[] = [
     phase: "受給資格",
   },
   {
+    from: "oracle",
+    to: "municipality",
+    label: "③ 気温の判定 met(熱波のみ)",
+    tx: "Determinations API(オフチェーン)",
+    phase: "受給資格",
+    offLedger: true,
+  },
+  {
     from: "beneficiary",
     to: "municipality",
-    label: "③ 災害に申請",
+    label: "④ 災害に申請",
     tx: "模擬 ID・住所を提示(オフチェーン)",
     phase: "受給資格",
     offLedger: true,
@@ -132,28 +151,28 @@ const MESSAGES: Message[] = [
   {
     from: "municipality",
     to: "beneficiary",
-    label: "④ 被災エリアを照合 → 受給資格",
+    label: "⑤ 被災エリアを照合 → 受給資格",
     tx: "CredentialCreate / CredentialAccept",
     phase: "受給資格",
   },
   {
     from: "donor",
     to: "escrow",
-    label: "⑤ 配分(資格を確認)",
+    label: "⑥ 配分(資格を確認)",
     tx: "EscrowCreate + Memo",
     phase: "配分・給付",
   },
   {
     from: "escrow",
     to: "beneficiary",
-    label: "⑥ 給付(資格を再確認)",
+    label: "⑦ 給付(資格を再確認)",
     tx: "EscrowFinish",
     phase: "配分・給付",
   },
   {
     from: "escrow",
     to: "donor",
-    label: "⑦ 期限切れ → 返還",
+    label: "⑧ 期限切れ → 返還",
     tx: "EscrowCancel",
     phase: "期限切れ",
     color: "#dc2626",
@@ -355,7 +374,7 @@ export function FlowDiagram() {
 
       <div className="border-t border-zinc-200 px-5 py-5">
         <h3 className="text-xs font-semibold text-zinc-500">登場人物</h3>
-        <ul className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <ul className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {PEOPLE.map((id) => (
             <li
               key={id}
@@ -377,8 +396,10 @@ export function FlowDiagram() {
         <p className="mt-4 text-xs leading-5 text-zinc-500">
           給付には「KYC 機関の KYC
           資格」と「自治体のその災害の受給資格」の両方が必要です。どちらかが取り消されたり期限切れになったりすると給付できず、Escrow
-          の期限が来たら寄付者へ返還されます。点線は XRPL
-          を通らないやり取り(申請)で、それ以外はすべてオンチェーンのトランザクションです。
+          の期限が来たら寄付者へ返還されます。熱波の災害では、気温オラクルの判定が
+          met(条件を満たした)になるまで、自治体は受給資格を出しません。点線は
+          XRPL
+          を通らないやり取り(気温の判定と申請)で、それ以外はすべてオンチェーンのトランザクションです。
         </p>
       </div>
     </details>
