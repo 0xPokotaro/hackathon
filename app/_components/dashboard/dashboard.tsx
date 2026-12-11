@@ -53,7 +53,7 @@ function buildQuery(wallets: StoredWallet[]) {
   return {
     addresses: wallets.map((w) => w.address),
     issuer: wallets.find((w) => w.role === "issuer")?.address ?? null,
-    escrowOwners: wallets
+    escrowAccounts: wallets
       .filter((w) => w.role === "donor" || w.role === "beneficiary")
       .map((w) => w.address),
     credentialSubjects: wallets
