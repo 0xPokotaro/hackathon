@@ -3,6 +3,13 @@
 import { useState } from "react";
 import { type CredentialInfo, checkEligibility } from "@/lib/credentials";
 import { DISASTERS, findDisaster, SEVERITY_LABELS } from "@/lib/disasters";
+import {
+  allocatedAmount,
+  isRepeatHousehold,
+  type PayoutQuote,
+  quotePayout,
+  roundAmount,
+} from "@/lib/payout-rules";
 import { TOKEN_CODE } from "@/lib/xrpl/token";
 import { cancelEscrow, createEscrow, finishEscrow } from "./actions";
 import type { Perform } from "./dashboard";
@@ -89,7 +96,8 @@ export function EscrowPanel({
   const [disasterId, setDisasterId] = useState(DISASTERS[0].id);
   const [donor, setDonor] = useState("");
   const [beneficiary, setBeneficiary] = useState("");
-  const [value, setValue] = useState("100");
+  // null のときは、給付額のルールで求めた残り全額を使う
+  const [value, setValue] = useState<string | null>(null);
   const [finishSec, setFinishSec] = useState(15);
   const [cancelSec, setCancelSec] = useState(180);
 
@@ -108,6 +116,31 @@ export function EscrowPanel({
     ? eligibility(beneficiaryAddress, disasterId)
     : null;
 
+  // 給付額の試算。最終的な検証は Escrow の作成時にサーバーがチェーンから読み直して行う
+  const disaster = findDisaster(disasterId);
+  const quote: PayoutQuote | null =
+    disaster && issuer && municipality && beneficiaryEligibility?.ok
+      ? quotePayout({
+          rule: disaster.payout,
+          severity: beneficiaryEligibility.severity,
+          repeat: isRepeatHousehold({
+            credentials,
+            subject: beneficiaryAddress,
+            municipality: municipality.address,
+            disasterId,
+          }),
+          allocated: allocatedAmount({
+            escrows,
+            destination: beneficiaryAddress,
+            disasterId,
+            tokenIssuer: issuer.address,
+            now,
+          }),
+        })
+      : null;
+  const amount = value ?? (quote ? String(quote.remaining) : "");
+  const amountNumber = Number(amount);
+
   const problem = !issuer
     ? "先に発行者を作成してください。"
     : !donorAddress
@@ -116,13 +149,20 @@ export function EscrowPanel({
         ? "受益者のウォレットがありません。"
         : cancelSec <= finishSec
           ? "期限は受取開始より後にしてください。"
-          : donorBalance === null || Number(donorBalance) < Number(value)
-            ? `寄付者の ${TOKEN_CODE} 残高が足りません。`
-            : !beneficiaryHasLine
-              ? "受益者にトラストラインがありません(ウォレット一覧から設定できます)。"
-              : beneficiaryEligibility && !beneficiaryEligibility.ok
-                ? `この受益者には給付できません: ${beneficiaryEligibility.reason}`
-                : null;
+          : !beneficiaryHasLine
+            ? "受益者にトラストラインがありません(ウォレット一覧から設定できます)。"
+            : beneficiaryEligibility && !beneficiaryEligibility.ok
+              ? `この受益者には給付できません: ${beneficiaryEligibility.reason}`
+              : quote && quote.remaining <= 0
+                ? "この世帯への配分は、給付額のルールの上限に達しています。"
+                : !Number.isFinite(amountNumber) || amountNumber <= 0
+                  ? "金額は 0 より大きい数で指定してください。"
+                  : quote && roundAmount(amountNumber) > quote.remaining
+                    ? `この世帯に配分できるのはあと ${formatAmount(quote.remaining)} ${TOKEN_CODE} です。`
+                    : donorBalance === null ||
+                        Number(donorBalance) < amountNumber
+                      ? `寄付者の ${TOKEN_CODE} 残高が足りません。`
+                      : null;
 
   const submit = () => {
     const donorWallet = byAddress.get(donorAddress);
@@ -134,7 +174,7 @@ export function EscrowPanel({
         donorSeed: donorWallet.seed,
         destination: beneficiaryAddress,
         issuer: issuer.address,
-        value,
+        value: amount,
         finishAfterSec: finishSec,
         cancelAfterSec: cancelSec,
         disasterId,
@@ -150,7 +190,10 @@ export function EscrowPanel({
       description={
         <>
           寄付者の {TOKEN_CODE} を Escrow
-          に入れて受益者に配分します。受取開始後は受益者へ給付でき、
+          に入れて受益者に配分します。金額の上限は給付額のルール(基本額 ×
+          被害区分 + 繰り返し被災の上乗せ、世帯ごとの上限)で決まり、
+          <br />
+          複数の寄付者で分けて配分できます。受取開始後は受益者へ給付でき、
           <br />
           期限を過ぎて受け取られなかった資金は寄付者へ返還できます。作成時と給付時に、受益者の
           KYC と災害の受給資格(Credential)をチェーンで確認します。
@@ -161,7 +204,10 @@ export function EscrowPanel({
         <Field label="災害">
           <select
             value={disasterId}
-            onChange={(e) => setDisasterId(e.target.value)}
+            onChange={(e) => {
+              setDisasterId(e.target.value);
+              setValue(null);
+            }}
             className="w-full rounded border border-zinc-300 bg-white px-2 py-1.5"
           >
             {DISASTERS.map((d) => (
@@ -188,7 +234,10 @@ export function EscrowPanel({
         <Field label="受益者">
           <select
             value={beneficiaryAddress}
-            onChange={(e) => setBeneficiary(e.target.value)}
+            onChange={(e) => {
+              setBeneficiary(e.target.value);
+              setValue(null);
+            }}
             className="w-full rounded border border-zinc-300 bg-white px-2 py-1.5"
           >
             {beneficiaries.map((w) => {
@@ -207,7 +256,7 @@ export function EscrowPanel({
             type="number"
             min="0"
             step="any"
-            value={value}
+            value={amount}
             onChange={(e) => setValue(e.target.value)}
             className="w-full rounded border border-zinc-300 bg-white px-2 py-1.5 tabular-nums"
           />
@@ -246,6 +295,16 @@ export function EscrowPanel({
         >
           {busy === "create-escrow" ? "作成中…" : "Escrow を作成"}
         </button>
+        {quote && disaster && (
+          <PayoutSummary
+            quote={quote}
+            onUseRemaining={
+              value !== null && quote.remaining > 0
+                ? () => setValue(null)
+                : undefined
+            }
+          />
+        )}
         {problem && (
           <p className="text-amber-700 sm:col-span-2 lg:col-span-4">
             {problem}
@@ -287,6 +346,49 @@ export function EscrowPanel({
         </div>
       )}
     </Panel>
+  );
+}
+
+/** 給付額の内訳と、この世帯にこれから配分できる残り。 */
+function PayoutSummary({
+  quote,
+  onUseRemaining,
+}: {
+  quote: PayoutQuote;
+  onUseRemaining?: () => void;
+}) {
+  return (
+    <div className="rounded border border-zinc-200 bg-white px-3 py-2 leading-6 text-zinc-600 sm:col-span-2 lg:col-span-4">
+      <span className="font-medium text-zinc-800">給付額のルール</span>
+      <span className="mx-2 text-zinc-300">|</span>
+      基本額 {formatAmount(quote.base)} × {SEVERITY_LABELS[quote.severity]}{" "}
+      {quote.multiplier}
+      {quote.repeat && <> + 繰り返し被災 {formatAmount(quote.bonus)}</>}
+      {quote.uncapped > quote.cap && (
+        <> → 世帯の上限 {formatAmount(quote.cap)}</>
+      )}
+      <span className="mx-2 text-zinc-300">|</span>
+      給付額{" "}
+      <span className="font-medium tabular-nums text-zinc-800">
+        {formatAmount(quote.amount)}
+      </span>
+      ・配分済み{" "}
+      <span className="tabular-nums">{formatAmount(quote.allocated)}</span>
+      ・残り{" "}
+      <span className="font-medium tabular-nums text-zinc-800">
+        {formatAmount(quote.remaining)}
+      </span>{" "}
+      {TOKEN_CODE}
+      {onUseRemaining && (
+        <button
+          type="button"
+          onClick={onUseRemaining}
+          className="ml-3 text-blue-700 underline hover:text-blue-900"
+        >
+          残り全額にする
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -365,6 +467,16 @@ function EscrowRow({
       <td className="px-4 py-3 text-right tabular-nums">
         {formatAmount(e.value)}{" "}
         <span className="text-xs text-zinc-500">{e.currency}</span>
+        {e.payout && (
+          <p
+            className="mt-1 text-xs text-zinc-400"
+            title="作成時に給付額のルールで決めた根拠(Memo に記録)"
+          >
+            {SEVERITY_LABELS[e.payout.severity]}
+            {e.payout.repeat && "・繰り返し被災"}・給付額{" "}
+            {formatAmount(e.payout.entitlement)}
+          </p>
+        )}
       </td>
       <td className="px-4 py-3 text-xs leading-5 text-zinc-600 tabular-nums">
         <div>{formatTime(e.finishAfter)} 〜</div>

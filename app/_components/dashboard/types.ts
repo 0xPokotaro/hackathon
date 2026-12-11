@@ -1,4 +1,5 @@
 import type { CredentialInfo } from "@/lib/credentials";
+import type { Severity } from "@/lib/disasters";
 import type { MockIdentity } from "@/lib/mock-identity";
 
 export type WalletRole =
@@ -43,6 +44,15 @@ export type AccountState = {
 
 export type EscrowOutcome = "active" | "finished" | "cancelled";
 
+/** Escrow の作成時に給付額のルールで決めた根拠(EscrowCreate の Memo に記録)。 */
+export type PayoutBasis = {
+  severity: Severity;
+  /** 繰り返し被災した世帯として上乗せしたか */
+  repeat: boolean;
+  /** その世帯がその災害で受け取れる額(上限適用後) */
+  entitlement: number;
+};
+
 /** オンチェーンの取引履歴から組み立てた Escrow 1件分。 */
 export type EscrowRecord = {
   owner: string;
@@ -50,10 +60,14 @@ export type EscrowRecord = {
   destination: string;
   value: string;
   currency: string;
+  /** トークンの発行者。XRP なら null */
+  tokenIssuer: string | null;
   /** EscrowCreate の Memo に記録した給付条件(災害 ID と、寄付者が信頼する発行者) */
   disasterId: string | null;
   kycIssuer: string | null;
   municipality: string | null;
+  /** 給付額の根拠。ルールエンジン導入前の Escrow では null */
+  payout: PayoutBasis | null;
   /** UNIX ミリ秒 */
   finishAfter: number | null;
   cancelAfter: number | null;

@@ -27,6 +27,14 @@ import {
 import { type Disaster, findDisaster } from "@/lib/disasters";
 import type { MockIdentity } from "@/lib/mock-identity";
 import {
+  allocatedAmount,
+  describeEntitlement,
+  isRepeatHousehold,
+  type PayoutQuote,
+  quotePayout,
+  roundAmount,
+} from "@/lib/payout-rules";
+import {
   describeCondition,
   OUTCOME_LABELS,
   sameCondition,
@@ -46,6 +54,7 @@ import type {
   ActionResult,
   DashboardData,
   EscrowRecord,
+  PayoutBasis,
   StoredWallet,
   WalletRole,
 } from "./types";
@@ -182,6 +191,10 @@ export async function issueToken(input: {
  * トークンを Escrow に入れて配分する。
  * FinishAfter 以降に受益者へ給付でき、CancelAfter を過ぎると寄付者へ返還できる。
  * 時刻は送信直前に決める(過去の時刻だと tecNO_PERMISSION になる)。
+ *
+ * 金額は給付額のルール(lib/payout-rules.ts)で検証する。受給資格の被害区分と、
+ * 繰り返し被災かどうかをチェーンから読み、この世帯に配分済みの額(すべての寄付者の合計)を
+ * 引いた残りを超える配分は受け付けない。
  */
 export async function createEscrow(input: {
   donorSeed: string;
@@ -206,21 +219,31 @@ export async function createEscrow(input: {
     ) {
       throw new Error("受取開始と期限は秒数で指定してください。");
     }
-    if (!findDisaster(input.disasterId)) {
-      throw new Error("災害が見つかりません。");
-    }
+    const disaster = findDisaster(input.disasterId);
+    if (!disaster) throw new Error("災害が見つかりません。");
     // 送信からレジャー確定まで数秒かかるので、受取開始は最低 15 秒後にする
     const finishAfterSec = Math.max(input.finishAfterSec, 15);
     if (input.cancelAfterSec <= finishAfterSec) {
       throw new Error("期限は受取開始より後にしてください。");
     }
     return withTestnetClient(async (client) => {
-      await requireEligible(client, {
-        subject: input.destination,
+      const quote = await quoteForBeneficiary(client, {
+        disaster,
+        destination: input.destination,
         kycIssuer: input.kycIssuer,
         municipality: input.municipality,
-        disasterId: input.disasterId,
+        tokenIssuer: input.issuer,
       });
+      if (quote.remaining <= 0) {
+        throw new Error(
+          `この世帯への配分は上限に達しています(給付額 ${quote.amount}、配分済み ${quote.allocated})。`,
+        );
+      }
+      if (roundAmount(value) > quote.remaining) {
+        throw new Error(
+          `金額が給付額のルールを超えています。この世帯に配分できるのはあと ${quote.remaining} です(${describeEntitlement(quote)}、配分済み ${quote.allocated})。`,
+        );
+      }
       const donor = Wallet.fromSeed(input.donorSeed);
       const now = unixTimeToRippleTime(Date.now());
       return submitTx(client, donor, {
@@ -240,6 +263,11 @@ export async function createEscrow(input: {
                   disaster: input.disasterId,
                   kyc: input.kycIssuer,
                   municipality: input.municipality,
+                  payout: {
+                    severity: quote.severity,
+                    repeat: quote.repeat,
+                    entitlement: quote.amount,
+                  },
                 } satisfies PolicyMemo),
               ),
             },
@@ -359,15 +387,20 @@ function isSuccess(meta: unknown) {
   );
 }
 
-function parseAmount(amount: unknown): { value: string; currency: string } {
+function parseAmount(amount: unknown): {
+  value: string;
+  currency: string;
+  issuer: string | null;
+} {
   if (typeof amount === "string") {
-    return { value: String(dropsToXrp(amount)), currency: "XRP" };
+    return { value: String(dropsToXrp(amount)), currency: "XRP", issuer: null };
   }
-  const a = amount as { value?: string; currency?: string };
+  const a = amount as { value?: string; currency?: string; issuer?: string };
   return {
     value: a.value ?? "0",
     currency:
       a.currency === TOKEN_CURRENCY_HEX ? TOKEN_CODE : (a.currency ?? "?"),
+    issuer: a.issuer ?? null,
   };
 }
 
@@ -389,29 +422,32 @@ async function getAccountTxs(client: Client, address: string) {
   return txs;
 }
 
+function escrowKey(owner: string, sequence: number) {
+  return `${owner}:${sequence}`;
+}
+
 /**
- * Escrow 所有者(寄付者)の取引履歴から Escrow を組み立てる。
- * 受益者が送った EscrowFinish も、所有者のアカウントを変更するので所有者の履歴に載る。
+ * アカウントの取引履歴から、そのアカウントが作った Escrow と、そのアカウント宛ての Escrow を組み立てる。
+ * Escrow の作成・給付・返還は、所有者と受け取り先の両方のアカウントに影響するので、どちらの履歴にも載る。
  */
 async function getEscrows(
   client: Client,
-  owner: string,
+  account: string,
 ): Promise<EscrowRecord[]> {
-  const txs = (await getAccountTxs(client, owner)).filter((t) =>
+  const txs = (await getAccountTxs(client, account)).filter((t) =>
     isSuccess(t.meta),
   );
   const closes = new Map<
-    number,
+    string,
     { kind: "finished" | "cancelled"; tx: RawTx }
   >();
   for (const t of txs) {
     const j = t.tx_json ?? {};
     if (
-      (j.TransactionType === "EscrowFinish" ||
-        j.TransactionType === "EscrowCancel") &&
-      j.Owner === owner
+      j.TransactionType === "EscrowFinish" ||
+      j.TransactionType === "EscrowCancel"
     ) {
-      closes.set(Number(j.OfferSequence), {
+      closes.set(escrowKey(String(j.Owner), Number(j.OfferSequence)), {
         kind: j.TransactionType === "EscrowFinish" ? "finished" : "cancelled",
         tx: t,
       });
@@ -421,16 +457,19 @@ async function getEscrows(
   const escrows: EscrowRecord[] = [];
   for (const t of txs) {
     const j = t.tx_json ?? {};
-    if (j.TransactionType !== "EscrowCreate" || j.Account !== owner) continue;
+    if (j.TransactionType !== "EscrowCreate") continue;
+    if (j.Account !== account && j.Destination !== account) continue;
+    const owner = String(j.Account);
     const sequence = Number(j.TicketSequence ?? j.Sequence);
-    const close = closes.get(sequence);
-    const { value, currency } = parseAmount(j.Amount);
+    const close = closes.get(escrowKey(owner, sequence));
+    const { value, currency, issuer } = parseAmount(j.Amount);
     escrows.push({
       owner,
       sequence,
       destination: String(j.Destination),
       value,
       currency,
+      tokenIssuer: issuer,
       ...policyFields(readEscrowPolicy(j.Memos)),
       finishAfter:
         typeof j.FinishAfter === "number"
@@ -454,7 +493,8 @@ async function getEscrows(
 export async function fetchDashboard(input: {
   addresses: string[];
   issuer: string | null;
-  escrowOwners: string[];
+  /** この一覧のアカウントが作った Escrow と、宛てられた Escrow を読む */
+  escrowAccounts: string[];
   credentialSubjects: string[];
 }): Promise<ActionResult<DashboardData>> {
   return run("チェーンの読み込み", () =>
@@ -465,15 +505,19 @@ export async function fetchDashboard(input: {
       const existing = new Set(
         accounts.filter((a) => a.exists).map((a) => a.address),
       );
-      const escrows = (
-        await Promise.all(
-          input.escrowOwners
-            .filter((o) => existing.has(o))
-            .map((o) => getEscrows(client, o)),
-        )
-      )
-        .flat()
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      // 寄付者と受益者の両方の履歴に同じ Escrow が載るので、所有者と Sequence で重複を除く
+      const unique = new Map<string, EscrowRecord>();
+      const lists = await Promise.all(
+        input.escrowAccounts
+          .filter((a) => existing.has(a))
+          .map((a) => getEscrows(client, a)),
+      );
+      for (const e of lists.flat()) {
+        unique.set(escrowKey(e.owner, e.sequence), e);
+      }
+      const escrows = [...unique.values()].sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt),
+      );
       const credentials = (
         await Promise.all(
           input.credentialSubjects
@@ -495,13 +539,20 @@ const POLICY_MEMO_TYPE = "relief-policy";
 const LEGACY_DISASTER_MEMO_TYPE = "disaster";
 const DAY_SEC = 86400;
 
-type PolicyMemo = { disaster: string; kyc: string; municipality: string };
+type PolicyMemo = {
+  disaster: string;
+  kyc: string;
+  municipality: string;
+  /** 作成時に決めた給付額の根拠。後から監査できるように残す */
+  payout?: PayoutBasis;
+};
 
 /** Escrow の給付条件。発行者が分からない旧形式の Memo では null の項目がある。 */
 type EscrowPolicy = {
   disasterId: string;
   kycIssuer: string | null;
   municipality: string | null;
+  payout: PayoutBasis | null;
 };
 
 function rippledErrorCode(error: unknown): string | undefined {
@@ -522,7 +573,12 @@ function readEscrowPolicy(memos: unknown): EscrowPolicy | null {
     const type = convertHexToString(memo.MemoType);
     const data = convertHexToString(memo.MemoData);
     if (type === LEGACY_DISASTER_MEMO_TYPE) {
-      return { disasterId: data, kycIssuer: null, municipality: null };
+      return {
+        disasterId: data,
+        kycIssuer: null,
+        municipality: null,
+        payout: null,
+      };
     }
     if (type === POLICY_MEMO_TYPE) {
       try {
@@ -533,6 +589,7 @@ function readEscrowPolicy(memos: unknown): EscrowPolicy | null {
             kycIssuer: typeof p.kyc === "string" ? p.kyc : null,
             municipality:
               typeof p.municipality === "string" ? p.municipality : null,
+            payout: readPayoutBasis(p.payout),
           };
         }
       } catch {
@@ -543,11 +600,28 @@ function readEscrowPolicy(memos: unknown): EscrowPolicy | null {
   return null;
 }
 
+function readPayoutBasis(value: unknown): PayoutBasis | null {
+  const p = value as Partial<PayoutBasis> | null | undefined;
+  if (
+    (p?.severity === "SEVERE" || p?.severity === "MODERATE") &&
+    typeof p.repeat === "boolean" &&
+    typeof p.entitlement === "number"
+  ) {
+    return {
+      severity: p.severity,
+      repeat: p.repeat,
+      entitlement: p.entitlement,
+    };
+  }
+  return null;
+}
+
 function policyFields(policy: EscrowPolicy | null) {
   return {
     disasterId: policy?.disasterId ?? null,
     kycIssuer: policy?.kycIssuer ?? null,
     municipality: policy?.municipality ?? null,
+    payout: policy?.payout ?? null,
   };
 }
 
@@ -636,13 +710,52 @@ async function requireEligible(
     disasterId: string;
   },
 ) {
-  const result = checkEligibility({
-    credentials: await getCredentials(client, input.subject),
-    now: Date.now(),
-    ...input,
-  });
+  const credentials = await getCredentials(client, input.subject);
+  const result = checkEligibility({ credentials, now: Date.now(), ...input });
   if (!result.ok) throw new Error(`受給資格を確認できません: ${result.reason}`);
-  return result.severity;
+  return { severity: result.severity, credentials };
+}
+
+/**
+ * 受益者の世帯に、この災害でこれから配分できる額をチェーンから求める。
+ * 被害区分は受給資格から、繰り返し被災は過去の災害の受給資格から、配分済みの額は
+ * 受益者宛ての Escrow(すべての寄付者)から読む。
+ */
+async function quoteForBeneficiary(
+  client: Client,
+  input: {
+    disaster: Disaster;
+    destination: string;
+    kycIssuer: string;
+    municipality: string;
+    tokenIssuer: string;
+  },
+): Promise<PayoutQuote> {
+  const { severity, credentials } = await requireEligible(client, {
+    subject: input.destination,
+    kycIssuer: input.kycIssuer,
+    municipality: input.municipality,
+    disasterId: input.disaster.id,
+  });
+  const repeat = isRepeatHousehold({
+    credentials,
+    subject: input.destination,
+    municipality: input.municipality,
+    disasterId: input.disaster.id,
+  });
+  const allocated = allocatedAmount({
+    escrows: await getEscrows(client, input.destination),
+    destination: input.destination,
+    disasterId: input.disaster.id,
+    tokenIssuer: input.tokenIssuer,
+    now: Date.now(),
+  });
+  return quotePayout({
+    rule: input.disaster.payout,
+    severity,
+    repeat,
+    allocated,
+  });
 }
 
 /** 発行者が Credential を作り、受け取る人がそれを受け入れる。 */

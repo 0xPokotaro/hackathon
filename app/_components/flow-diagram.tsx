@@ -158,7 +158,7 @@ const MESSAGES: Message[] = [
   {
     from: "donor",
     to: "escrow",
-    label: "⑥ 配分(資格を確認)",
+    label: "⑥ 配分(資格と給付額を確認)",
     tx: "EscrowCreate + Memo",
     phase: "配分・給付",
   },
