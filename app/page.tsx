@@ -1,5 +1,6 @@
 import { AREAS, DISASTERS, SEVERITY_LABELS } from "@/lib/disasters";
 import { Dashboard } from "./_components/dashboard/dashboard";
+import { FlowDiagram } from "./_components/flow-diagram";
 
 const layers = [
   {
@@ -49,7 +50,8 @@ export default function Home() {
       </header>
 
       <main className="mx-auto grid max-w-7xl gap-6 px-6 py-8 lg:grid-cols-[1fr_320px]">
-        <div className="min-w-0">
+        <div className="min-w-0 space-y-6">
+          <FlowDiagram />
           <Dashboard />
         </div>
 
