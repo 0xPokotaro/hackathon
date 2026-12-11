@@ -75,3 +75,18 @@ POST /api/v1/determinations
 
 - 開発中は**無料の現在値・予報と sandbox** で組む。
 - 条件判定は、無料枠がもらえたら本物に切り替える。もらえない場合は、判定結果を模擬した値で給付の流れを動かす。
+
+## 実装(このリポジトリでの使い方)
+
+- **ダッシュボードの「被害オラクル(気温・Weather Data Market)」パネル**
+  - 5都市の現在の気温と、判定に使う都市(東京)の3日予報を無料 API から表示する。参考値として表示し、精算には使わない。
+  - サーバー側で最新の値を10分だけメモリに置く(レート制限を守るため。履歴として貯めない)。
+  - 「Powered by Weather Data Market」のリンクを表示する。
+- **災害に気象条件を持たせる**:`lib/disasters.ts` の `weatherTrigger`。熱波災害は「東京(羽田)の気温 ≥ 35℃」。
+- **条件判定**(`lib/weather-market-server.ts`)
+  - `WEATHER_MARKET_API_KEY` があれば、本物の `POST /api/v1/determinations` に登録し、`GET /api/v1/determinations/{id}` で結果を読む。
+  - 無ければ**模擬の判定**を作る。結果(met / not_met / withheld)は操作する人が選ぶ。無料の値から判定を推測するのは利用規約で禁止されているため、自動では決めない。模擬の判定はサーバーの秘密鍵(`WEATHER_ORACLE_SECRET`)で HMAC 署名して ID に埋め込み、改ざんされた ID は受け付けない。
+- **給付とのつなぎ方**:気象条件のある災害では、判定が `met` で確定するまで自治体は受給資格(Credential)を発行しない。申請の Server Action(`applyForDisaster`)が判定元に問い合わせて、条件が災害の定義と一致することと、結果が `met` であることを確かめる。`not_met` と `withheld` は発行しない。
+- 判定 ID はブラウザの localStorage に保存し、中身は毎回サーバー経由で読み直す。
+
+設定は `.env.example` を参照。

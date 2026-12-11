@@ -17,6 +17,7 @@ import type { ActionResult, DashboardData, StoredWallet } from "./types";
 import { formatAmount, StatCard, TxLink } from "./ui";
 import { WalletPanel } from "./wallet-panel";
 import { getServerSnapshot, getSnapshot, subscribe } from "./wallet-storage";
+import { useWeatherOracle, WeatherPanel } from "./weather-panel";
 
 type Notice = { kind: "success" | "error"; text: string; hash?: string };
 
@@ -64,6 +65,7 @@ export function Dashboard() {
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [now, setNow] = useState(0);
+  const oracle = useWeatherOracle();
 
   const issuer = wallets.find((w) => w.role === "issuer") ?? null;
   const kycIssuer = wallets.find((w) => w.role === "kyc") ?? null;
@@ -218,11 +220,14 @@ export function Dashboard() {
         perform={perform}
       />
 
+      <WeatherPanel oracle={oracle} busy={busy} perform={perform} />
+
       <KycPanel
         wallets={wallets}
         credentials={data.credentials}
         kycIssuer={kycIssuer}
         municipality={municipality}
+        oracle={oracle}
         now={now}
         busy={busy}
         perform={perform}
