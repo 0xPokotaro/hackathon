@@ -6,6 +6,7 @@ import {
   KYC_CREDENTIAL,
   parseDisasterCredential,
 } from "@/lib/credentials";
+import { zoneSeverity } from "@/lib/damage-oracle";
 import { DISASTERS, type Disaster, SEVERITY_LABELS } from "@/lib/disasters";
 import { generateMockIdentity } from "@/lib/mock-identity";
 import { applyForDisaster, issueKyc, revokeCredential } from "./actions";
@@ -48,7 +49,7 @@ export function KycPanel({
           KYC
           機関が本人確認済みの資格を1回だけ発行し、すべての災害で使い回します。
           <br />
-          災害ごとの受給資格は、自治体が住所と被災エリアを照合して発行します。チェーンに載るのは資格の種類・期限・ID
+          災害ごとの受給資格は、自治体が住所のエリアを被害オラクルの判定と照合して発行します。チェーンに載るのは資格の種類・期限・ID
           のハッシュだけです。
         </>
       }
@@ -282,7 +283,7 @@ function DisasterCell({
 
   const identity = wallet.identity;
   if (!identity) return <span className="text-zinc-400">ID 未作成</span>;
-  const severity = disaster.affectedAreas[identity.area];
+  const severity = zoneSeverity(disaster, identity.area);
   if (!severity) {
     return <Badge tone="zinc">対象外({identity.area})</Badge>;
   }

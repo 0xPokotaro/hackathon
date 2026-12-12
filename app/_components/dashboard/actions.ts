@@ -24,7 +24,14 @@ import {
   KYC_CREDENTIAL,
   KYC_VALID_DAYS,
 } from "@/lib/credentials";
+import { zoneSeverity } from "@/lib/damage-oracle";
 import { type Disaster, findDisaster } from "@/lib/disasters";
+import {
+  DONOR_PROGRAMS,
+  type DonorProgramId,
+  isDonorProgram,
+  programRule,
+} from "@/lib/donor-programs";
 import type { MockIdentity } from "@/lib/mock-identity";
 import {
   allocatedAmount,
@@ -117,6 +124,8 @@ async function ensureTrustLine(client: Client, holder: Wallet, issuer: string) {
 export async function createWallet(input: {
   role: WalletRole;
   issuer: string | null;
+  /** 寄付者の種類(寄付者のときだけ) */
+  program?: DonorProgramId;
 }): Promise<ActionResult<StoredWallet>> {
   return run("ウォレットの生成", () =>
     withTestnetClient(async (client) => {
@@ -132,6 +141,9 @@ export async function createWallet(input: {
         seed: wallet.seed,
         role: input.role,
         createdAt: new Date().toISOString(),
+        ...(input.role === "donor" && input.program
+          ? { program: input.program }
+          : {}),
       };
     }),
   );
@@ -192,12 +204,14 @@ export async function issueToken(input: {
  * FinishAfter 以降に受益者へ給付でき、CancelAfter を過ぎると寄付者へ返還できる。
  * 時刻は送信直前に決める(過去の時刻だと tecNO_PERMISSION になる)。
  *
- * 金額は給付額のルール(lib/payout-rules.ts)で検証する。受給資格の被害区分と、
- * 繰り返し被災かどうかをチェーンから読み、この世帯に配分済みの額(すべての寄付者の合計)を
- * 引いた残りを超える配分は受け付けない。
+ * 金額は寄付者の種類ごとの給付ルール(lib/donor-programs.ts)で検証する。受給資格の被害区分と、
+ * 繰り返し被災かどうかをチェーンから読み、この世帯に同じ種類の寄付者が配分済みの額を
+ * 引いた残りを超える配分は受け付けない。寄付者の種類と給付額の根拠は Memo に記録する。
  */
 export async function createEscrow(input: {
   donorSeed: string;
+  /** 寄付者の種類(国・県・NGO) */
+  program: DonorProgramId;
   destination: string;
   issuer: string;
   value: string;
@@ -221,6 +235,10 @@ export async function createEscrow(input: {
     }
     const disaster = findDisaster(input.disasterId);
     if (!disaster) throw new Error("災害が見つかりません。");
+    if (!isDonorProgram(input.program)) {
+      throw new Error("寄付者の種類が正しくありません。");
+    }
+    const programLabel = DONOR_PROGRAMS[input.program].label;
     // 送信からレジャー確定まで数秒かかるので、受取開始は最低 15 秒後にする
     const finishAfterSec = Math.max(input.finishAfterSec, 15);
     if (input.cancelAfterSec <= finishAfterSec) {
@@ -229,19 +247,25 @@ export async function createEscrow(input: {
     return withTestnetClient(async (client) => {
       const quote = await quoteForBeneficiary(client, {
         disaster,
+        program: input.program,
         destination: input.destination,
         kycIssuer: input.kycIssuer,
         municipality: input.municipality,
         tokenIssuer: input.issuer,
       });
+      if (quote.amount <= 0) {
+        throw new Error(
+          `この世帯は${programLabel}のルールでは対象外です(${DONOR_PROGRAMS[input.program].description})。`,
+        );
+      }
       if (quote.remaining <= 0) {
         throw new Error(
-          `この世帯への配分は上限に達しています(給付額 ${quote.amount}、配分済み ${quote.allocated})。`,
+          `この世帯への${programLabel}からの配分は上限に達しています(給付額 ${quote.amount}、配分済み ${quote.allocated})。`,
         );
       }
       if (roundAmount(value) > quote.remaining) {
         throw new Error(
-          `金額が給付額のルールを超えています。この世帯に配分できるのはあと ${quote.remaining} です(${describeEntitlement(quote)}、配分済み ${quote.allocated})。`,
+          `金額が${programLabel}の給付ルールを超えています。この世帯に配分できるのはあと ${quote.remaining} です(${describeEntitlement(quote)}、配分済み ${quote.allocated})。`,
         );
       }
       const donor = Wallet.fromSeed(input.donorSeed);
@@ -261,6 +285,7 @@ export async function createEscrow(input: {
               MemoData: toHex(
                 JSON.stringify({
                   disaster: input.disasterId,
+                  program: input.program,
                   kyc: input.kycIssuer,
                   municipality: input.municipality,
                   payout: {
@@ -541,6 +566,8 @@ const DAY_SEC = 86400;
 
 type PolicyMemo = {
   disaster: string;
+  /** 寄付者の種類。この項目が無い Memo は国として扱う */
+  program?: DonorProgramId;
   kyc: string;
   municipality: string;
   /** 作成時に決めた給付額の根拠。後から監査できるように残す */
@@ -550,6 +577,7 @@ type PolicyMemo = {
 /** Escrow の給付条件。発行者が分からない旧形式の Memo では null の項目がある。 */
 type EscrowPolicy = {
   disasterId: string;
+  program: DonorProgramId | null;
   kycIssuer: string | null;
   municipality: string | null;
   payout: PayoutBasis | null;
@@ -575,6 +603,7 @@ function readEscrowPolicy(memos: unknown): EscrowPolicy | null {
     if (type === LEGACY_DISASTER_MEMO_TYPE) {
       return {
         disasterId: data,
+        program: null,
         kycIssuer: null,
         municipality: null,
         payout: null,
@@ -586,6 +615,7 @@ function readEscrowPolicy(memos: unknown): EscrowPolicy | null {
         if (typeof p.disaster === "string") {
           return {
             disasterId: p.disaster,
+            program: isDonorProgram(p.program) ? p.program : null,
             kycIssuer: typeof p.kyc === "string" ? p.kyc : null,
             municipality:
               typeof p.municipality === "string" ? p.municipality : null,
@@ -619,6 +649,7 @@ function readPayoutBasis(value: unknown): PayoutBasis | null {
 function policyFields(policy: EscrowPolicy | null) {
   return {
     disasterId: policy?.disasterId ?? null,
+    program: policy?.program ?? null,
     kycIssuer: policy?.kycIssuer ?? null,
     municipality: policy?.municipality ?? null,
     payout: policy?.payout ?? null,
@@ -717,14 +748,15 @@ async function requireEligible(
 }
 
 /**
- * 受益者の世帯に、この災害でこれから配分できる額をチェーンから求める。
+ * 受益者の世帯に、この災害でこの種類の寄付者がこれから配分できる額をチェーンから求める。
  * 被害区分は受給資格から、繰り返し被災は過去の災害の受給資格から、配分済みの額は
- * 受益者宛ての Escrow(すべての寄付者)から読む。
+ * 受益者宛ての Escrow(同じ種類のすべての寄付者)の Memo から読む。
  */
 async function quoteForBeneficiary(
   client: Client,
   input: {
     disaster: Disaster;
+    program: DonorProgramId;
     destination: string;
     kycIssuer: string;
     municipality: string;
@@ -747,11 +779,12 @@ async function quoteForBeneficiary(
     escrows: await getEscrows(client, input.destination),
     destination: input.destination,
     disasterId: input.disaster.id,
+    program: input.program,
     tokenIssuer: input.tokenIssuer,
     now: Date.now(),
   });
   return quotePayout({
-    rule: input.disaster.payout,
+    rule: programRule(input.program, input.disaster),
     severity,
     repeat,
     allocated,
@@ -863,8 +896,8 @@ async function requireWeatherTriggerMet(
 }
 
 /**
- * 災害への申請。自治体が、KYC 済みであることと住所が被災エリアにあることを確かめ、
- * 被害区分つきの受給資格を発行する。
+ * 災害への申請。自治体が、KYC 済みであることと、住所のエリアが被害オラクルで被災と
+ * 判定されていることを確かめ、被害区分つきの受給資格を発行する。
  */
 export async function applyForDisaster(input: {
   municipalitySeed: string;
@@ -883,7 +916,8 @@ export async function applyForDisaster(input: {
     if (!input.identity.address.startsWith(`架空市${input.identity.area}`)) {
       throw new Error("住所とエリアが一致しません。");
     }
-    const severity = disaster.affectedAreas[input.identity.area];
+    // 被害区分は被害オラクルの判定(複数データの統合スコア)で決める
+    const severity = zoneSeverity(disaster, input.identity.area);
     if (!severity) {
       throw new Error(`${input.identity.area}は${disaster.name}の対象外です。`);
     }

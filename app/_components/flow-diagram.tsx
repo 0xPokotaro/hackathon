@@ -34,7 +34,7 @@ const ACTORS: Record<ActorId, Actor> = {
   },
   donor: {
     name: "寄付者",
-    role: "RLUSD を Escrow に入れて配分する",
+    role: "国・県・NGO。それぞれの給付ルールで RLUSD を Escrow に入れて配分する",
     color: "#2563eb",
     tint: "#eff6ff",
     dot: "bg-blue-500",
@@ -58,7 +58,7 @@ const ACTORS: Record<ActorId, Actor> = {
   },
   municipality: {
     name: "自治体",
-    role: "住所と被災エリアを照合し、災害ごとの受給資格を出す",
+    role: "住所のエリアを被害オラクルのゾーン判定と照合し、災害ごとの受給資格を出す",
     color: "#d97706",
     tint: "#fffbeb",
     dot: "bg-amber-500",
@@ -151,14 +151,14 @@ const MESSAGES: Message[] = [
   {
     from: "municipality",
     to: "beneficiary",
-    label: "⑤ 被災エリアを照合 → 受給資格",
+    label: "⑤ ゾーン判定と照合 → 受給資格",
     tx: "CredentialCreate / CredentialAccept",
     phase: "受給資格",
   },
   {
     from: "donor",
     to: "escrow",
-    label: "⑥ 配分(資格と給付額を確認)",
+    label: "⑥ 配分(資格と寄付者のルールを確認)",
     tx: "EscrowCreate + Memo",
     phase: "配分・給付",
   },
