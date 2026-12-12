@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { zoneSeverity } from "@/lib/damage-oracle";
 import { AREAS, DISASTERS, SEVERITY_LABELS } from "@/lib/disasters";
 import { Dashboard } from "./_components/dashboard/dashboard";
@@ -43,10 +44,18 @@ export default function Home() {
             </p>
             <h1 className="text-lg font-bold">災害救援金 on XRPL</h1>
           </div>
-          <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
-            <span className="size-2 rounded-full bg-amber-500" />
-            Testnet
-          </span>
+          <div className="flex items-center gap-4">
+            <Link
+              href="/briefing"
+              className="text-xs text-blue-600 hover:underline"
+            >
+              キックオフ資料の要点
+            </Link>
+            <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
+              <span className="size-2 rounded-full bg-amber-500" />
+              Testnet
+            </span>
+          </div>
         </div>
       </header>
 
